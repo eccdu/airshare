@@ -42,7 +42,8 @@ export async function handleAuthRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
-  const fetchFn = deps.fetchFn ?? fetch;
+  const fetchFn: typeof fetch =
+    deps.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   const systemCfg = await deps.kvStore.getSystemConfig();
   const frontendUrl = (deps.env.FRONTEND_URL || "https://eccdu.github.io/airshare").replace(/\/$/, "");
 

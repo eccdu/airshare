@@ -431,7 +431,8 @@ export async function handleAdminStorageOAuthCallback(
     );
   }
 
-  const fetchFn = deps.fetchFn ?? fetch;
+  const fetchFn: typeof fetch =
+    deps.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   const secrets = await deps.kvStore.getDecryptedDriveSecrets();
   const tokenRes = await fetchFn(GOOGLE_TOKEN_URL, {
     method: "POST",

@@ -3,6 +3,7 @@ import { signJwt } from "../src/auth/crypto";
 import { createApp } from "../src/index";
 import { D1Repo } from "../src/repositories/d1Repo";
 import { KvStore } from "../src/repositories/kvStore";
+import { GoogleDriveStorageProvider } from "../src/storage-provider/googleDriveProvider";
 import type { StorageProvider } from "../src/storage-provider/types";
 import type { IndexedItem } from "../src/types/domain";
 import type { Env } from "../src/types/env";
@@ -262,5 +263,44 @@ describe("Stabilization pass backend guarantees", () => {
     const kvStore = new KvStore(env);
     const sys = await kvStore.getSystemConfig();
     expect(sys.apiPublicUrl).toBe("https://airshare-api.my-sub.workers.dev");
+  });
+
+  it("does not bind `this` to GoogleDriveStorageProvider when calling global fetch", async () => {
+    const kv = createMockKv();
+    const { db } = createMockD1();
+    const env = {
+      ...createTestEnv(kv, db),
+      DRIVE_CLIENT_ID: "cid",
+      DRIVE_CLIENT_SECRET: "csec",
+      DRIVE_REFRESH_TOKEN: "rtok",
+    };
+    const kvStore = new KvStore(env);
+    const origFetch = globalThis.fetch;
+    let sawProviderAsThis = false;
+
+    globalThis.fetch = function (this: unknown, url: RequestInfo | URL) {
+      if (this instanceof GoogleDriveStorageProvider) {
+        sawProviderAsThis = true;
+      }
+      if (String(url).includes("oauth2.googleapis.com/token")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: ROOT_ID, name: "AirShare", mimeType: "application/vnd.google-apps.folder" }), {
+          status: 200,
+        })
+      );
+    } as typeof fetch;
+
+    try {
+      const provider = new GoogleDriveStorageProvider(kvStore);
+      const item = await provider.getItem(ROOT_ID);
+      expect(sawProviderAsThis).toBe(false);
+      expect(item?.name).toBe("AirShare");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

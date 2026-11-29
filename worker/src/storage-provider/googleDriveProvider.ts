@@ -104,10 +104,14 @@ export class DriveApiError extends Error {
 }
 
 export class GoogleDriveStorageProvider implements StorageProvider {
+  private readonly fetchFn: typeof fetch;
+
   constructor(
     private readonly kvStore: KvStore,
-    private readonly fetchFn: typeof fetch = fetch
-  ) {}
+    fetchFn?: typeof fetch
+  ) {
+    this.fetchFn = fetchFn ?? ((input, init) => globalThis.fetch(input, init));
+  }
 
   private async getConfig(): Promise<StorageProviderConfig> {
     return this.kvStore.getStorageConfig();
