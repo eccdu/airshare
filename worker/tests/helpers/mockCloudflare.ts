@@ -29,11 +29,13 @@ export function createMockKv(): KVNamespace {
 
 export function createMockD1(): { db: D1Database; raw: DatabaseSync } {
   const raw = new DatabaseSync(":memory:");
-  const migrationSql = readFileSync(
-    resolve(__dirname, "../../migrations/0001_init.sql"),
-    "utf8"
-  );
-  raw.exec(migrationSql);
+  for (const filename of ["0001_init.sql", "0002_video_renditions.sql"]) {
+    const migrationSql = readFileSync(
+      resolve(__dirname, `../../migrations/${filename}`),
+      "utf8"
+    );
+    raw.exec(migrationSql);
+  }
 
   const makeStatement = (sql: string, bound: unknown[] = []): D1PreparedStatement =>
     ({

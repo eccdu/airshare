@@ -79,8 +79,39 @@ export interface JwtClaims {
   sid: string;
   scope: "session" | "admin" | "stream";
   targetId?: string;
+  fName?: string;
+  fMime?: string;
+  fSize?: number;
+  fMod?: number;
   iat: number;
   exp: number;
+}
+
+export type VideoQualityLabel = "360p" | "480p" | "720p";
+export type VideoTranscodeStatus = "queued" | "processing" | "ready" | "failed" | "skipped";
+
+export interface VideoRenditionRecord {
+  sourceDriveId: string;
+  quality: VideoQualityLabel;
+  renditionDriveId: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  bitrateKbps: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+export interface VideoTranscodeJobRecord {
+  sourceDriveId: string;
+  sourceModifiedTime: number;
+  status: VideoTranscodeStatus;
+  sourceWidth: number;
+  sourceHeight: number;
+  durationSec: number;
+  errorMessage: string | null;
+  requestedBy: string;
+  updatedAt: number;
 }
 
 export interface IndexedItem {

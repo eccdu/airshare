@@ -24,12 +24,34 @@ const KEYS = {
   admins: "config:admins",
   driveAccessToken: "drive:access_token",
   driveSyncToken: "drive:sync_token",
+  renditionsFolderId: "drive:renditions_folder_id",
   cacheVersion: "cache:version",
   pkcePrefix: "oauth:pkce:",
   exchangePrefix: "oauth:exchange:",
   sessionPrefix: "session:",
   ratePrefix: "ratelimit:",
 } as const;
+
+interface IsolateTtlCache {
+  storage?: { value: StorageProviderConfig; expiresAt: number };
+  system?: { value: SystemConfig; expiresAt: number };
+  driveToken?: { value: string; expiresAt: number };
+  renditionsFolderId?: { value: string; expiresAt: number };
+}
+
+// Keyed per KVNamespace instance so tests with fresh mock KVs stay 100% isolated
+// while production Worker isolates avoid redundant KV round-trips on sequential Range seeks.
+const ISOLATE_CACHE = new WeakMap<KVNamespace, IsolateTtlCache>();
+const ISOLATE_TTL_MS = 30_000;
+
+function getIsolateCache(kv: KVNamespace): IsolateTtlCache {
+  let entry = ISOLATE_CACHE.get(kv);
+  if (!entry) {
+    entry = {};
+    ISOLATE_CACHE.set(kv, entry);
+  }
+  return entry;
+}
 
 export interface StorageConfigPatch {
   accountEmail?: string;
@@ -53,8 +75,15 @@ export class KvStore {
   }
 
   async getStorageConfig(): Promise<StorageProviderConfig> {
+    const cache = getIsolateCache(this.kv);
+    const now = Date.now();
+    if (cache.storage && cache.storage.expiresAt > now) {
+      return cache.storage.value;
+    }
+
     const existing = await this.kv.get<StorageProviderConfig>(KEYS.storage, "json");
     if (existing) {
+      cache.storage = { value: existing, expiresAt: now + ISOLATE_TTL_MS };
       return existing;
     }
 
@@ -77,6 +106,7 @@ export class KvStore {
     };
 
     await this.kv.put(KEYS.storage, JSON.stringify(initial));
+    cache.storage = { value: initial, expiresAt: now + ISOLATE_TTL_MS };
     return initial;
   }
 
@@ -108,10 +138,15 @@ export class KvStore {
     };
 
     await this.kv.put(KEYS.storage, JSON.stringify(next));
+    const cache = getIsolateCache(this.kv);
+    cache.storage = { value: next, expiresAt: Date.now() + ISOLATE_TTL_MS };
+    cache.driveToken = undefined;
+    cache.renditionsFolderId = undefined;
     // Clear cached Drive OAuth token & sync cursor if credentials or storage root changed
     await Promise.all([
       this.kv.delete(KEYS.driveAccessToken),
       this.kv.delete(KEYS.driveSyncToken),
+      this.kv.delete(KEYS.renditionsFolderId),
       this.bumpCacheVersion(),
     ]);
     return next;
@@ -173,8 +208,15 @@ export class KvStore {
   }
 
   async getSystemConfig(fallbackOrigin?: string): Promise<SystemConfig> {
+    const cache = getIsolateCache(this.kv);
+    const now = Date.now();
+    if (cache.system && cache.system.expiresAt > now) {
+      return cache.system.value;
+    }
+
     const existing = await this.kv.get<SystemConfig>(KEYS.system, "json");
     if (existing) {
+      cache.system = { value: existing, expiresAt: now + ISOLATE_TTL_MS };
       return existing;
     }
     const allowedOrigins = (this.env.ALLOWED_ORIGINS || "https://eccdu.github.io")
@@ -196,6 +238,7 @@ export class KvStore {
     };
     if (resolvedUrl) {
       await this.kv.put(KEYS.system, JSON.stringify(initial));
+      cache.system = { value: initial, expiresAt: now + ISOLATE_TTL_MS };
     }
     return initial;
   }
@@ -219,6 +262,7 @@ export class KvStore {
         : current.rateLimitPerMin,
     };
     await this.kv.put(KEYS.system, JSON.stringify(next));
+    getIsolateCache(this.kv).system = { value: next, expiresAt: Date.now() + ISOLATE_TTL_MS };
     return next;
   }
 
@@ -444,13 +488,47 @@ export class KvStore {
   }
 
   async getCachedDriveAccessToken(): Promise<string | null> {
-    return this.kv.get(KEYS.driveAccessToken);
+    const cache = getIsolateCache(this.kv);
+    const now = Date.now();
+    if (cache.driveToken && cache.driveToken.expiresAt > now) {
+      return cache.driveToken.value;
+    }
+    const token = await this.kv.get(KEYS.driveAccessToken);
+    if (token) {
+      cache.driveToken = { value: token, expiresAt: now + ISOLATE_TTL_MS };
+    }
+    return token;
   }
 
   async setCachedDriveAccessToken(token: string, ttlSeconds = 3000): Promise<void> {
     await this.kv.put(KEYS.driveAccessToken, token, {
       expirationTtl: Math.max(60, ttlSeconds),
     });
+    getIsolateCache(this.kv).driveToken = {
+      value: token,
+      expiresAt: Date.now() + Math.min(ISOLATE_TTL_MS, Math.max(10, ttlSeconds) * 1000),
+    };
+  }
+
+  async getRenditionsFolderId(): Promise<string | null> {
+    const cache = getIsolateCache(this.kv);
+    const now = Date.now();
+    if (cache.renditionsFolderId && cache.renditionsFolderId.expiresAt > now) {
+      return cache.renditionsFolderId.value;
+    }
+    const folderId = await this.kv.get(KEYS.renditionsFolderId);
+    if (folderId) {
+      cache.renditionsFolderId = { value: folderId, expiresAt: now + ISOLATE_TTL_MS };
+    }
+    return folderId;
+  }
+
+  async setRenditionsFolderId(folderId: string): Promise<void> {
+    await this.kv.put(KEYS.renditionsFolderId, folderId);
+    getIsolateCache(this.kv).renditionsFolderId = {
+      value: folderId,
+      expiresAt: Date.now() + ISOLATE_TTL_MS,
+    };
   }
 
   async getSyncToken(): Promise<string | null> {

@@ -184,25 +184,33 @@ export async function authenticateRequest(
     return null;
   }
 
-  const session = await kvStore.getSession(claims.sid);
+  // Run session, access-control, and admin-role KV reads in a single parallel round-trip
+  const [session, accessCfg, admins] = await Promise.all([
+    kvStore.getSession(claims.sid),
+    kvStore.getAccessConfig(),
+    kvStore.getAdmins(),
+  ]);
   if (!session) return null;
 
   // Immediate blocklist & whitelist revocation check
-  const accessCfg = await kvStore.getAccessConfig();
-  const decision = evaluateEmailAccess(
-    session.email,
-    accessCfg,
+  const superAdminEmail = normalizeEmail(
     env.SUPER_ADMIN_EMAIL || "inboxashikulislam@gmail.com"
   );
+  const decision = evaluateEmailAccess(session.email, accessCfg, superAdminEmail);
   if (!decision.allowed) {
     await kvStore.deleteSession(session.sid);
     return null;
   }
 
-  const liveRole = await kvStore.resolveUserRole(session.email);
+  const normalizedEmail = normalizeEmail(session.email);
+  const liveRole: UserRole =
+    normalizedEmail === superAdminEmail
+      ? "super_admin"
+      : admins[normalizedEmail]?.role ?? "user";
+
   return {
     sid: session.sid,
-    email: normalizeEmail(session.email),
+    email: normalizedEmail,
     name: session.name,
     avatarUrl: session.avatarUrl,
     role: liveRole,

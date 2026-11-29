@@ -2,6 +2,7 @@ import { canMutateItem } from "../auth/rbac";
 import { mapStorageItemToIndexed } from "../drive/syncEngine";
 import { errorResponse, jsonResponse, verifyOriginAndCsrf } from "../middleware/security";
 import type { AuthedRouteDeps } from "./driveRoutes";
+import { dispatchGitHubTranscode, isTranscodableVideo } from "./transcodeRoutes";
 
 function splitFilename(name: string): { base: string; ext: string } {
   const dot = name.lastIndexOf(".");
@@ -29,6 +30,7 @@ export async function handleUploadRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
+  if (!path.startsWith("/api/uploads/")) return null;
   const storageCfg = await deps.kvStore.getStorageConfig();
 
   if (path === "/api/uploads/session" && request.method === "POST") {
@@ -190,6 +192,32 @@ export async function handleUploadRoutes(
         userAgent: deps.ua,
       }),
     ]);
+
+    // Automatically trigger background 360p/480p/720p FFmpeg transcoding for uploaded videos
+    if (
+      isTranscodableVideo(indexed.mimeType, indexed.name) &&
+      deps.env.GITHUB_TRANSCODE_TOKEN?.trim() &&
+      deps.env.TRANSCODE_SECRET?.trim()
+    ) {
+      const triggerTranscode = async () => {
+        const res = await dispatchGitHubTranscode(deps.env, indexed.driveId);
+        if (res.dispatched) {
+          await deps.d1.upsertTranscodeJob({
+            sourceDriveId: indexed.driveId,
+            sourceModifiedTime: indexed.modifiedTime,
+            status: "queued",
+            sourceWidth: 0,
+            sourceHeight: 0,
+            durationSec: 0,
+            errorMessage: null,
+            requestedBy: deps.auth.email,
+            updatedAt: Date.now(),
+          });
+        }
+      };
+      if (deps.waitUntil) deps.waitUntil(triggerTranscode().catch(() => undefined));
+      else await triggerTranscode().catch(() => undefined);
+    }
 
     return jsonResponse({ item: indexed });
   }

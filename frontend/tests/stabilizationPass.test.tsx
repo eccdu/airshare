@@ -437,4 +437,152 @@ describe("Stabilization pass frontend guarantees", () => {
     fireEvent.error(videoEl!);
     expect(await screen.findByRole("button", { name: "Reload stream" })).toBeInTheDocument();
   });
+
+  it("streams real transcoded 360p rendition directly when preferred and supports pointer-drag scrubbing", async () => {
+    const memStore = new Map<string, string>([["airshare_video_quality", "360p"]]);
+    const originalStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => memStore.get(k) ?? null,
+        setItem: (k: string, v: string) => memStore.set(k, v),
+        removeItem: (k: string) => memStore.delete(k),
+      },
+    });
+    try {
+      const createStreamTicket = vi.fn(async (id: string) => `ticket-for-${id}`);
+      const buildStreamUrl = vi.fn(
+        (id: string, ticket: string) =>
+          `https://airshare-api.example.workers.dev/api/files/${id}/stream?st=${ticket}`
+      );
+
+      const AuthCtxMod = await import("../src/context/AuthContext");
+      vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+        api: {
+          listFolderChildren: vi.fn().mockResolvedValue({ items: [] }),
+          getVideoRenditions: vi.fn().mockResolvedValue({
+            sourceDriveId: "v_promo",
+            autoTranscodeConfigured: true,
+            job: {
+              sourceDriveId: "v_promo",
+              sourceModifiedTime: Date.now(),
+              status: "ready",
+              sourceWidth: 1920,
+              sourceHeight: 1080,
+              durationSec: 209,
+              errorMessage: null,
+              requestedBy: "github-actions",
+              updatedAt: Date.now(),
+            },
+            renditions: [
+              {
+                quality: "720p",
+                driveId: "rend_720p",
+                width: 1280,
+                height: 720,
+                sizeBytes: 65_000_000,
+                bitrateKbps: 2480,
+                durationSec: 209,
+                updatedAt: Date.now(),
+              },
+              {
+                quality: "360p",
+                driveId: "rend_360p",
+                width: 640,
+                height: 360,
+                sizeBytes: 18_000_000,
+                bitrateKbps: 688,
+                durationSec: 209,
+                updatedAt: Date.now(),
+              },
+            ],
+          }),
+          createStreamTicket,
+          buildStreamUrl,
+        },
+      } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+      const sampleVideo: DriveItem = {
+        driveId: "v_promo",
+        name: "PROMO.mp4",
+        extension: "mp4",
+        mimeType: "video/mp4",
+        isFolder: false,
+        parentId: "root",
+        driveSpaceId: null,
+        sizeBytes: 458_707_271,
+        md5Checksum: null,
+        createdTime: Date.now(),
+        modifiedTime: Date.now(),
+        uploadedBy: "inboxashikulislam@gmail.com",
+        isTrashed: false,
+        trashedBy: null,
+        trashedAt: null,
+        webViewLink: null,
+        webContentLink: null,
+        thumbnailLink: null,
+        hasThumbnail: false,
+        syncedAt: Date.now(),
+        starred: false,
+        publicShareLink: null,
+      };
+
+      const { container } = render(
+        <ThemeProvider>
+          <ToastProvider>
+            <MediaPlayer
+              item={sampleVideo}
+              url="https://airshare-api.example.workers.dev/api/files/v_promo/stream?st=orig"
+              isVideo={true}
+            />
+          </ToastProvider>
+        </ThemeProvider>
+      );
+
+      // Must open directly on rend_360p without touching the 458 MB original stream
+      await waitFor(() => {
+        const videoEl = container.querySelector("video");
+        expect(videoEl?.getAttribute("src")).toContain("/api/files/rend_360p/stream");
+      });
+
+      // 1-click quality pill displays active 360p and opens quality list showing real data savings
+      const pillBtn = screen.getByRole("button", { name: "Current quality: 360p" });
+      fireEvent.click(pillBtn);
+      expect(await screen.findByRole("menuitemradio", { name: /360p.*-96%/ })).toBeInTheDocument();
+
+      // Pointer drag scrub commits cleanly to exact target time
+      const videoEl = container.querySelector("video") as HTMLVideoElement;
+      Object.defineProperty(videoEl, "duration", { value: 200, configurable: true });
+      fireEvent.loadedMetadata(videoEl);
+
+      const slider = screen.getByRole("slider", { name: "Video progress" });
+      vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        width: 200,
+        top: 0,
+        height: 18,
+        right: 200,
+        bottom: 18,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      const dispatchPointer = (type: string, clientX: number) => {
+        const evt = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+        Object.defineProperty(evt, "pointerId", { value: 1 });
+        Object.defineProperty(evt, "pointerType", { value: "mouse" });
+        fireEvent(slider, evt);
+      };
+
+      dispatchPointer("pointerdown", 50);
+      dispatchPointer("pointermove", 120);
+      dispatchPointer("pointerup", 120);
+      expect(videoEl.currentTime).toBe(120);
+    } finally {
+      if (originalStorage) {
+        Object.defineProperty(window, "localStorage", originalStorage);
+      }
+    }
+  });
 });

@@ -1,0 +1,43 @@
+name: Transcode AirShare Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_drive_id:
+        description: "Google Drive File ID inside AirShare root to transcode into 360p/480p/720p faststart MP4 renditions"
+        required: true
+        type: string
+
+concurrency:
+  group: transcode-${{ inputs.source_drive_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  transcode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ensure FFmpeg is available
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Transcode video to faststart 360p / 480p / 720p renditions
+        env:
+          AIRSHARE_API_URL: ${{ vars.AIRSHARE_API_URL || vars.VITE_API_BASE_URL || 'https://airshare-api.eccdu2016.workers.dev' }}
+          AIRSHARE_TRANSCODE_SECRET: ${{ secrets.AIRSHARE_TRANSCODE_SECRET }}
+          SOURCE_DRIVE_ID: ${{ inputs.source_drive_id }}
+        run: node .github/scripts/transcode-video.mjs

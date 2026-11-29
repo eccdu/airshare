@@ -14,6 +14,7 @@ import {
 } from "../middleware/security";
 import type { SortField, SortOrder } from "../repositories/d1Repo";
 import type { AuthedRouteDeps } from "./driveRoutes";
+import { cleanupVideoRenditions } from "./transcodeRoutes";
 
 export async function handleTrashRoutes(
   request: Request,
@@ -21,6 +22,12 @@ export async function handleTrashRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname;
+  const isTrashRoute =
+    path === "/api/trash" ||
+    path.startsWith("/api/trash/") ||
+    (request.method === "DELETE" && /^\/api\/items\/[^/]+$/.test(path));
+  if (!isTrashRoute) return null;
+
   const storageCfg = await deps.kvStore.getStorageConfig();
 
   // DELETE /api/items/:id -> soft delete to Trash
@@ -193,6 +200,7 @@ export async function handleTrashRoutes(
     }
 
     await deps.provider.deletePermanently(id);
+    await cleanupVideoRenditions(idsToDelete, deps.d1, deps.provider);
     await deps.d1.deletePermanently(idsToDelete);
     await deps.kvStore.bumpCacheVersion();
     await deps.d1.recordAuditLog({

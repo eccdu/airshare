@@ -5,6 +5,21 @@ import type { IndexedItem } from "../types/domain";
 import type { RootGuard } from "./rootGuard";
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
+export const RENDITIONS_FOLDER_NAME = ".airshare_renditions";
+
+export function isHiddenSystemRendition(
+  item: StorageItem,
+  renditionsFolderId?: string | null
+): boolean {
+  const sysTag = item.appProperties?.as_sys;
+  if (sysTag === "renditions" || sysTag === "rendition") return true;
+  if (item.mimeType === FOLDER_MIME && item.name === RENDITIONS_FOLDER_NAME) return true;
+  if (renditionsFolderId) {
+    if (item.id === renditionsFolderId) return true;
+    if (item.parents.includes(renditionsFolderId)) return true;
+  }
+  return false;
+}
 
 export function extractExtension(name: string, isFolder: boolean): string {
   if (isFolder) return "";
@@ -73,6 +88,7 @@ export class SyncEngine {
     const collected: IndexedItem[] = [];
     const queue: string[] = [rootId];
     const seenFolders = new Set<string>([rootId]);
+    let renditionsFolderId = await this.kvStore.getRenditionsFolderId();
 
     while (queue.length > 0) {
       const folderId = queue.shift()!;
@@ -81,6 +97,19 @@ export class SyncEngine {
       do {
         const page = await this.provider.listChildren(folderId, pageToken);
         for (const item of page.items) {
+          if (
+            folderId === rootId &&
+            item.mimeType === FOLDER_MIME &&
+            !item.trashed &&
+            (item.name === RENDITIONS_FOLDER_NAME || item.appProperties?.as_sys === "renditions")
+          ) {
+            renditionsFolderId = item.id;
+            await this.kvStore.setRenditionsFolderId(item.id);
+            continue;
+          }
+          if (isHiddenSystemRendition(item, renditionsFolderId)) {
+            continue;
+          }
           collected.push(mapStorageItemToIndexed(item, folderId, now));
           if (item.mimeType === FOLDER_MIME && !seenFolders.has(item.id)) {
             seenFolders.add(item.id);
@@ -116,6 +145,7 @@ export class SyncEngine {
     }
 
     const cfg = await this.kvStore.getStorageConfig();
+    const renditionsFolderId = await this.kvStore.getRenditionsFolderId();
     const now = Date.now();
     let cursor: string | undefined = syncToken;
     let latestStartToken: string | undefined;
@@ -138,6 +168,10 @@ export class SyncEngine {
         }
 
         if (change.file.id === cfg.rootFolderId) {
+          continue;
+        }
+
+        if (isHiddenSystemRendition(change.file, renditionsFolderId)) {
           continue;
         }
 

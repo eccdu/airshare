@@ -5,6 +5,10 @@ import type {
   IndexedItem,
   PublicShareRecord,
   UserRole,
+  VideoQualityLabel,
+  VideoRenditionRecord,
+  VideoTranscodeJobRecord,
+  VideoTranscodeStatus,
 } from "../types/domain";
 
 export type SortField = "name" | "modified" | "created" | "size" | "type";
@@ -983,5 +987,211 @@ export class D1Repo {
         activityCount: Number(r.activity_count),
       })),
     };
+  }
+
+  async listVideoRenditions(sourceDriveId: string): Promise<VideoRenditionRecord[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT * FROM video_renditions
+         WHERE source_drive_id = ?
+         ORDER BY height DESC, size_bytes DESC`
+      )
+      .bind(sourceDriveId)
+      .all<{
+        source_drive_id: string;
+        quality: VideoQualityLabel;
+        rendition_drive_id: string;
+        width: number;
+        height: number;
+        size_bytes: number;
+        bitrate_kbps: number;
+        duration_sec: number;
+        updated_at: number;
+      }>();
+
+    return rows.results.map((r) => ({
+      sourceDriveId: r.source_drive_id,
+      quality: r.quality,
+      renditionDriveId: r.rendition_drive_id,
+      width: Number(r.width ?? 0),
+      height: Number(r.height ?? 0),
+      sizeBytes: Number(r.size_bytes ?? 0),
+      bitrateKbps: Number(r.bitrate_kbps ?? 0),
+      durationSec: Number(r.duration_sec ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    }));
+  }
+
+  async getVideoRenditionByDriveId(
+    renditionDriveId: string
+  ): Promise<VideoRenditionRecord | null> {
+    const r = await this.db
+      .prepare(`SELECT * FROM video_renditions WHERE rendition_drive_id = ? LIMIT 1`)
+      .bind(renditionDriveId)
+      .first<{
+        source_drive_id: string;
+        quality: VideoQualityLabel;
+        rendition_drive_id: string;
+        width: number;
+        height: number;
+        size_bytes: number;
+        bitrate_kbps: number;
+        duration_sec: number;
+        updated_at: number;
+      }>();
+    if (!r) return null;
+    return {
+      sourceDriveId: r.source_drive_id,
+      quality: r.quality,
+      renditionDriveId: r.rendition_drive_id,
+      width: Number(r.width ?? 0),
+      height: Number(r.height ?? 0),
+      sizeBytes: Number(r.size_bytes ?? 0),
+      bitrateKbps: Number(r.bitrate_kbps ?? 0),
+      durationSec: Number(r.duration_sec ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  }
+
+  async upsertVideoRenditions(renditions: VideoRenditionRecord[]): Promise<void> {
+    if (renditions.length === 0) return;
+    const stmtSql = `
+      INSERT INTO video_renditions (
+        source_drive_id, quality, rendition_drive_id,
+        width, height, size_bytes, bitrate_kbps, duration_sec, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source_drive_id, quality) DO UPDATE SET
+        rendition_drive_id = excluded.rendition_drive_id,
+        width = excluded.width,
+        height = excluded.height,
+        size_bytes = excluded.size_bytes,
+        bitrate_kbps = excluded.bitrate_kbps,
+        duration_sec = excluded.duration_sec,
+        updated_at = excluded.updated_at
+    `;
+    const batch = renditions.map((r) =>
+      this.db
+        .prepare(stmtSql)
+        .bind(
+          r.sourceDriveId,
+          r.quality,
+          r.renditionDriveId,
+          r.width,
+          r.height,
+          r.sizeBytes,
+          r.bitrateKbps,
+          r.durationSec,
+          r.updatedAt
+        )
+    );
+    await this.db.batch(batch);
+  }
+
+  async deleteVideoRenditionsForSources(
+    sourceDriveIds: string[]
+  ): Promise<VideoRenditionRecord[]> {
+    if (sourceDriveIds.length === 0) return [];
+    const removed: VideoRenditionRecord[] = [];
+    for (let i = 0; i < sourceDriveIds.length; i += 40) {
+      const slice = sourceDriveIds.slice(i, i + 40);
+      const placeholders = slice.map(() => "?").join(", ");
+      const existing = await this.db
+        .prepare(`SELECT * FROM video_renditions WHERE source_drive_id IN (${placeholders})`)
+        .bind(...slice)
+        .all<{
+          source_drive_id: string;
+          quality: VideoQualityLabel;
+          rendition_drive_id: string;
+          width: number;
+          height: number;
+          size_bytes: number;
+          bitrate_kbps: number;
+          duration_sec: number;
+          updated_at: number;
+        }>();
+      for (const r of existing.results) {
+        removed.push({
+          sourceDriveId: r.source_drive_id,
+          quality: r.quality,
+          renditionDriveId: r.rendition_drive_id,
+          width: Number(r.width ?? 0),
+          height: Number(r.height ?? 0),
+          sizeBytes: Number(r.size_bytes ?? 0),
+          bitrateKbps: Number(r.bitrate_kbps ?? 0),
+          durationSec: Number(r.duration_sec ?? 0),
+          updatedAt: Number(r.updated_at ?? 0),
+        });
+      }
+      await this.db.batch([
+        this.db
+          .prepare(`DELETE FROM video_renditions WHERE source_drive_id IN (${placeholders})`)
+          .bind(...slice),
+        this.db
+          .prepare(`DELETE FROM video_transcode_jobs WHERE source_drive_id IN (${placeholders})`)
+          .bind(...slice),
+      ]);
+    }
+    return removed;
+  }
+
+  async getTranscodeJob(sourceDriveId: string): Promise<VideoTranscodeJobRecord | null> {
+    const r = await this.db
+      .prepare(`SELECT * FROM video_transcode_jobs WHERE source_drive_id = ? LIMIT 1`)
+      .bind(sourceDriveId)
+      .first<{
+        source_drive_id: string;
+        source_modified_time: number;
+        status: VideoTranscodeStatus;
+        source_width: number;
+        source_height: number;
+        duration_sec: number;
+        error_message: string | null;
+        requested_by: string;
+        updated_at: number;
+      }>();
+    if (!r) return null;
+    return {
+      sourceDriveId: r.source_drive_id,
+      sourceModifiedTime: Number(r.source_modified_time ?? 0),
+      status: r.status,
+      sourceWidth: Number(r.source_width ?? 0),
+      sourceHeight: Number(r.source_height ?? 0),
+      durationSec: Number(r.duration_sec ?? 0),
+      errorMessage: r.error_message,
+      requestedBy: r.requested_by || "",
+      updatedAt: Number(r.updated_at ?? 0),
+    };
+  }
+
+  async upsertTranscodeJob(job: VideoTranscodeJobRecord): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO video_transcode_jobs (
+           source_drive_id, source_modified_time, status,
+           source_width, source_height, duration_sec,
+           error_message, requested_by, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source_drive_id) DO UPDATE SET
+           source_modified_time = excluded.source_modified_time,
+           status = excluded.status,
+           source_width = CASE WHEN excluded.source_width > 0 THEN excluded.source_width ELSE video_transcode_jobs.source_width END,
+           source_height = CASE WHEN excluded.source_height > 0 THEN excluded.source_height ELSE video_transcode_jobs.source_height END,
+           duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE video_transcode_jobs.duration_sec END,
+           error_message = excluded.error_message,
+           requested_by = CASE WHEN excluded.requested_by != '' THEN excluded.requested_by ELSE video_transcode_jobs.requested_by END,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        job.sourceDriveId,
+        job.sourceModifiedTime,
+        job.status,
+        job.sourceWidth,
+        job.sourceHeight,
+        job.durationSec,
+        job.errorMessage,
+        job.requestedBy,
+        job.updatedAt
+      )
+      .run();
   }
 }

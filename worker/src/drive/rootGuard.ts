@@ -53,12 +53,16 @@ export class RootGuard {
       return { item, rootFolderId: rootId };
     }
 
+    const renditionsFolderId = await this.kvStore.getRenditionsFolderId();
     const visited = new Set<string>([item.id]);
     let currentParents = item.parents;
     let hops = 0;
 
     while (currentParents.length > 0 && hops < 32) {
-      if (currentParents.includes(rootId)) {
+      if (
+        currentParents.includes(rootId) ||
+        (renditionsFolderId && currentParents.includes(renditionsFolderId))
+      ) {
         return { item, rootFolderId: rootId };
       }
 

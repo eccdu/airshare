@@ -1,6 +1,7 @@
 import type { SyncEngine } from "../drive/syncEngine";
 import type { D1Repo } from "../repositories/d1Repo";
 import type { KvStore } from "../repositories/kvStore";
+import { cleanupVideoRenditions } from "../routes/transcodeRoutes";
 import type { StorageProvider } from "../storage-provider/types";
 import type { Env } from "../types/env";
 
@@ -41,6 +42,7 @@ export async function runAutoPurgeTrash(
   }
 
   if (purgedIds.length > 0) {
+    await cleanupVideoRenditions(purgedIds, d1, provider);
     await d1.deletePermanently(purgedIds);
     await kvStore.bumpCacheVersion();
   }

@@ -63,6 +63,38 @@ export interface RevisionItem {
   lastModifyingUserEmail: string | null;
 }
 
+export type VideoQualityLabel = "360p" | "480p" | "720p";
+
+export interface VideoRenditionItem {
+  quality: VideoQualityLabel;
+  driveId: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  bitrateKbps: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+export interface VideoTranscodeJobView {
+  sourceDriveId: string;
+  sourceModifiedTime: number;
+  status: "queued" | "processing" | "ready" | "failed" | "skipped";
+  sourceWidth: number;
+  sourceHeight: number;
+  durationSec: number;
+  errorMessage: string | null;
+  requestedBy: string;
+  updatedAt: number;
+}
+
+export interface VideoRenditionsResponse {
+  sourceDriveId: string;
+  job: VideoTranscodeJobView | null;
+  renditions: VideoRenditionItem[];
+  autoTranscodeConfigured: boolean;
+}
+
 export interface ActivityEvent {
   id: number;
   driveId: string;

@@ -22,6 +22,10 @@ import {
 import { handleAuthRoutes } from "./routes/authRoutes";
 import { handleDriveRoutes } from "./routes/driveRoutes";
 import { handleShareRoutes } from "./routes/shareRoutes";
+import {
+  handleInternalTranscodeRoutes,
+  handleVideoRenditionRoutes,
+} from "./routes/transcodeRoutes";
 import { handleTrashRoutes } from "./routes/trashRoutes";
 import { handleUploadRoutes } from "./routes/uploadRoutes";
 import {
@@ -115,6 +119,24 @@ export function createApp(overrides: AppOverrides = {}) {
           );
         }
 
+        // Internal FFmpeg transcode runner endpoints (authenticated via constant-time TRANSCODE_SECRET)
+        if (path.startsWith("/api/internal/transcode/")) {
+          const internalProvider = overrides.createProvider
+            ? overrides.createProvider(kvStore)
+            : new GoogleDriveStorageProvider(kvStore, overrides.fetchFn);
+          const internalGuard = new RootGuard(kvStore, d1, internalProvider);
+          const internalRes = await handleInternalTranscodeRoutes(request, {
+            env,
+            kvStore,
+            d1,
+            provider: internalProvider,
+            rootGuard: internalGuard,
+            ip,
+            ua,
+          });
+          if (internalRes) return wrap(internalRes);
+        }
+
         // Protected API routes below require verified JWT + active non-blocklisted KV session
         const streamTargetId = path.match(/^\/api\/files\/([^/]+)\/(?:stream|thumbnail)$/)?.[1];
         const auth = await authenticateRequest(request, env, kvStore, {
@@ -169,6 +191,8 @@ export function createApp(overrides: AppOverrides = {}) {
           handleUploadRoutes,
           handleTrashRoutes,
           handleShareRoutes,
+          (req: Request, routeDeps: typeof deps) =>
+            handleVideoRenditionRoutes(req, routeDeps, overrides.fetchFn),
           handleDriveRoutes,
         ];
 

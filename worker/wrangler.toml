@@ -18,6 +18,7 @@ DEFAULT_DRIVE_ACCOUNT_EMAIL = "mail.airshare@gmail.com"
 DEFAULT_ROOT_FOLDER_NAME = "AirShare"
 DEFAULT_ROOT_FOLDER_ID = "1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v"
 SUPER_ADMIN_EMAIL = "inboxashikulislam@gmail.com"
+GITHUB_REPO = "eccdu/airshare"
 
 [[kv_namespaces]]
 binding = "AIRSHARE_KV"

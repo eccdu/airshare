@@ -14,6 +14,8 @@ import type {
   SystemConfigView,
   UploadConflictError,
   UploadSessionResponse,
+  VideoRenditionsResponse,
+  VideoTranscodeJobView,
 } from "../types/api";
 
 export interface AuthTokenBundle {
@@ -332,6 +334,20 @@ export class ApiClient {
     permissions: { canMutate: boolean; canPermanentDelete: boolean };
   }> {
     return this.request(`/api/files/${encodeURIComponent(driveId)}`);
+  }
+
+  async getVideoRenditions(driveId: string): Promise<VideoRenditionsResponse> {
+    return this.request(`/api/files/${encodeURIComponent(driveId)}/renditions`);
+  }
+
+  async triggerVideoTranscode(driveId: string): Promise<{
+    status: string;
+    job?: VideoTranscodeJobView;
+    alreadyRunning?: boolean;
+  }> {
+    return this.request(`/api/files/${encodeURIComponent(driveId)}/transcode`, {
+      method: "POST",
+    });
   }
 
   async listVersions(driveId: string): Promise<RevisionItem[]> {
