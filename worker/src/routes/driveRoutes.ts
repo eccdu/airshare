@@ -1,0 +1,716 @@
+import { canMutateItem } from "../auth/rbac";
+import { mapStorageItemToIndexed } from "../drive/syncEngine";
+import type { RootGuard } from "../drive/rootGuard";
+import type { SyncEngine } from "../drive/syncEngine";
+import {
+  type AuthenticatedContext,
+  errorResponse,
+  jsonResponse,
+  verifyOriginAndCsrf,
+} from "../middleware/security";
+import type { CacheStore } from "../repositories/cacheStore";
+import type { D1Repo, SortField, SortOrder } from "../repositories/d1Repo";
+import type { KvStore } from "../repositories/kvStore";
+import { getGoogleExportMime } from "../storage-provider/googleDriveProvider";
+import type { StorageProvider } from "../storage-provider/types";
+import type { IndexedItem, SystemConfig } from "../types/domain";
+import type { Env } from "../types/env";
+
+export interface AuthedRouteDeps {
+  env: Env;
+  kvStore: KvStore;
+  d1: D1Repo;
+  cacheStore: CacheStore;
+  provider: StorageProvider;
+  rootGuard: RootGuard;
+  syncEngine: SyncEngine;
+  systemCfg: SystemConfig;
+  auth: AuthenticatedContext;
+  ip: string;
+  ua: string;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+const VALID_SORTS: SortField[] = ["name", "modified", "created", "size", "type"];
+
+function parseSort(url: URL): { sortField: SortField; sortOrder: SortOrder } {
+  const rawField = (url.searchParams.get("sort") || "name") as SortField;
+  const sortField = VALID_SORTS.includes(rawField) ? rawField : "name";
+  const sortOrder: SortOrder = url.searchParams.get("order") === "desc" ? "desc" : "asc";
+  return { sortField, sortOrder };
+}
+
+function parsePagination(url: URL): { limit: number; offset: number } {
+  const limitRaw = Number(url.searchParams.get("limit") || "100");
+  const offsetRaw = Number(url.searchParams.get("offset") || "0");
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(250, limitRaw)) : 100;
+  const offset = Number.isFinite(offsetRaw) ? Math.max(0, offsetRaw) : 0;
+  return { limit, offset };
+}
+
+function safeFileName(name: string): string {
+  return name.replace(/["\r\n]/g, "_");
+}
+
+async function copyFolderRecursive(
+  srcFolderId: string,
+  destParentId: string,
+  newName: string | undefined,
+  deps: AuthedRouteDeps,
+  collected: IndexedItem[]
+): Promise<IndexedItem> {
+  const srcFolder = await deps.provider.getItem(srcFolderId);
+  if (!srcFolder) throw new Error("Source folder not found");
+
+  const createdFolder = await deps.provider.createFolder(
+    newName || srcFolder.name,
+    destParentId,
+    { as_up: deps.auth.email }
+  );
+  const indexedFolder = mapStorageItemToIndexed(createdFolder, destParentId);
+  collected.push(indexedFolder);
+
+  let pageToken: string | undefined;
+  do {
+    const page = await deps.provider.listChildren(srcFolderId, pageToken);
+    for (const child of page.items) {
+      if (child.trashed) continue;
+      if (child.mimeType === "application/vnd.google-apps.folder") {
+        await copyFolderRecursive(child.id, createdFolder.id, child.name, deps, collected);
+      } else {
+        const copied = await deps.provider.copyItem(
+          child.id,
+          createdFolder.id,
+          child.name,
+          { as_up: deps.auth.email }
+        );
+        collected.push(mapStorageItemToIndexed(copied, createdFolder.id));
+      }
+    }
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+
+  return indexedFolder;
+}
+
+export async function handleDriveRoutes(
+  request: Request,
+  deps: AuthedRouteDeps
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const storageCfg = await deps.kvStore.getStorageConfig();
+
+  // Trigger initial sync automatically if index has never synced yet
+  const ensureInitialSync = async () => {
+    const token = await deps.kvStore.getSyncToken();
+    if (!token) {
+      await deps.syncEngine.fullResync().catch(() => undefined);
+    }
+  };
+
+  // GET /api/folders/:id/children
+  const folderChildrenMatch = path.match(/^\/api\/folders\/([^/]+)\/children$/);
+  if (folderChildrenMatch && request.method === "GET") {
+    await ensureInitialSync();
+    const rawId = decodeURIComponent(folderChildrenMatch[1]!);
+    const folderId = rawId === "root" ? storageCfg.rootFolderId : rawId;
+
+    await deps.rootGuard.assertInsideRoot(folderId);
+
+    const { sortField, sortOrder } = parseSort(url);
+    const { limit, offset } = parsePagination(url);
+    const cacheVersion = await deps.kvStore.getCacheVersion();
+    const cacheKey = `folder:${folderId}:${deps.auth.email}:${sortField}:${sortOrder}:${limit}:${offset}`;
+
+    const cached = await deps.cacheStore.getJson(cacheKey, cacheVersion);
+    if (cached) {
+      return jsonResponse(cached, 200, { "X-AirShare-Cache": "HIT" });
+    }
+
+    const [listing, breadcrumbs] = await Promise.all([
+      deps.d1.listFolderChildren({
+        parentId: folderId,
+        userEmail: deps.auth.email,
+        sortField,
+        sortOrder,
+        limit,
+        offset,
+      }),
+      deps.d1.getDynamicBreadcrumbs(
+        folderId,
+        storageCfg.rootFolderId,
+        storageCfg.allowedRootFolderName || "AirShare"
+      ),
+    ]);
+
+    const payload = {
+      folderId,
+      rootFolderId: storageCfg.rootFolderId,
+      breadcrumbs,
+      items: listing.items,
+      total: listing.total,
+      limit,
+      offset,
+    };
+
+    await deps.cacheStore.putJson(cacheKey, cacheVersion, payload, 30);
+    if (deps.waitUntil) {
+      deps.waitUntil(deps.syncEngine.deltaSync().catch(() => undefined));
+    }
+
+    return jsonResponse(payload, 200, { "X-AirShare-Cache": "MISS" });
+  }
+
+  // POST /api/folders
+  if (path === "/api/folders" && request.method === "POST") {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const body = (await request.json().catch(() => ({}))) as {
+      name?: string;
+      parentId?: string;
+    };
+    const name = body.name?.trim();
+    const parentId =
+      !body.parentId || body.parentId === "root"
+        ? storageCfg.rootFolderId
+        : body.parentId;
+    if (!name) return errorResponse(400, "Folder name is required");
+
+    await deps.rootGuard.assertInsideRoot(parentId);
+    const created = await deps.provider.createFolder(name, parentId, {
+      as_up: deps.auth.email,
+    });
+    const indexed = mapStorageItemToIndexed(created, parentId);
+    await deps.d1.upsertItems([indexed]);
+    await deps.kvStore.bumpCacheVersion();
+    await Promise.all([
+      deps.d1.recordAuditLog({
+        userEmail: deps.auth.email,
+        action: "create_folder",
+        targetId: indexed.driveId,
+        targetName: indexed.name,
+        details: { parentId },
+        ipAddress: deps.ip,
+        userAgent: deps.ua,
+      }),
+      deps.d1.recordActivity({
+        driveId: indexed.driveId,
+        itemName: indexed.name,
+        isFolder: true,
+        eventType: "upload",
+        actorEmail: deps.auth.email,
+      }),
+    ]);
+
+    return jsonResponse({ item: indexed }, 201);
+  }
+
+  // PATCH /api/items/:id/rename
+  const renameMatch = path.match(/^\/api\/items\/([^/]+)\/rename$/);
+  if (renameMatch && request.method === "PATCH") {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const id = decodeURIComponent(renameMatch[1]!);
+    if (id === storageCfg.rootFolderId) {
+      return errorResponse(403, "Cannot rename the AirShare root folder");
+    }
+
+    const body = (await request.json().catch(() => ({}))) as { name?: string };
+    const newName = body.name?.trim();
+    if (!newName) return errorResponse(400, "New name is required");
+
+    await deps.rootGuard.assertInsideRoot(id);
+    const existing = await deps.d1.getItemById(id, deps.auth.email);
+    if (!existing) return errorResponse(404, "Item not found");
+
+    if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
+      return errorResponse(
+        403,
+        "Permission denied: regular users can only rename files or folders they uploaded."
+      );
+    }
+
+    const updated = await deps.provider.renameItem(id, newName);
+    const indexed = mapStorageItemToIndexed(updated, existing.parentId);
+    indexed.uploadedBy = existing.uploadedBy;
+    await deps.d1.upsertItems([indexed]);
+    await deps.kvStore.bumpCacheVersion();
+    await Promise.all([
+      deps.d1.recordAuditLog({
+        userEmail: deps.auth.email,
+        action: "rename",
+        targetId: id,
+        targetName: newName,
+        details: { oldName: existing.name, newName },
+        ipAddress: deps.ip,
+        userAgent: deps.ua,
+      }),
+      deps.d1.recordActivity({
+        driveId: id,
+        itemName: newName,
+        isFolder: existing.isFolder,
+        eventType: "rename",
+        actorEmail: deps.auth.email,
+      }),
+    ]);
+
+    return jsonResponse({ item: indexed });
+  }
+
+  // PATCH /api/items/:id/move
+  const moveMatch = path.match(/^\/api\/items\/([^/]+)\/move$/);
+  if (moveMatch && request.method === "PATCH") {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const id = decodeURIComponent(moveMatch[1]!);
+    if (id === storageCfg.rootFolderId) {
+      return errorResponse(403, "Cannot move the AirShare root folder");
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      targetParentId?: string;
+    };
+    const targetParentId =
+      !body.targetParentId || body.targetParentId === "root"
+        ? storageCfg.rootFolderId
+        : body.targetParentId;
+    if (targetParentId === id) {
+      return errorResponse(400, "Cannot move a folder into itself");
+    }
+
+    await Promise.all([
+      deps.rootGuard.assertInsideRoot(id),
+      deps.rootGuard.assertInsideRoot(targetParentId),
+    ]);
+
+    const existing = await deps.d1.getItemById(id, deps.auth.email);
+    if (!existing) return errorResponse(404, "Item not found");
+
+    if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
+      return errorResponse(
+        403,
+        "Permission denied: regular users can only move items they uploaded."
+      );
+    }
+
+    if (existing.isFolder) {
+      const subtree = await deps.d1.collectSubtreeFolderIds(id);
+      if (subtree.includes(targetParentId)) {
+        return errorResponse(400, "Cannot move a folder into one of its descendants");
+      }
+      if (deps.auth.role === "user") {
+        const mixed = await deps.d1.hasMixedActiveDescendants(id, deps.auth.email);
+        if (mixed.hasMixed) {
+          return errorResponse(
+            409,
+            "Cannot move folder containing active items owned by other users."
+          );
+        }
+      }
+    }
+
+    const updated = await deps.provider.moveItem(
+      id,
+      targetParentId,
+      existing.parentId
+    );
+    const indexed = mapStorageItemToIndexed(updated, targetParentId);
+    indexed.uploadedBy = existing.uploadedBy;
+    await deps.d1.upsertItems([indexed]);
+    await deps.kvStore.bumpCacheVersion();
+    await Promise.all([
+      deps.d1.recordAuditLog({
+        userEmail: deps.auth.email,
+        action: "move",
+        targetId: id,
+        targetName: existing.name,
+        details: { fromParentId: existing.parentId, toParentId: targetParentId },
+        ipAddress: deps.ip,
+        userAgent: deps.ua,
+      }),
+      deps.d1.recordActivity({
+        driveId: id,
+        itemName: existing.name,
+        isFolder: existing.isFolder,
+        eventType: "move",
+        actorEmail: deps.auth.email,
+      }),
+    ]);
+
+    return jsonResponse({ item: indexed });
+  }
+
+  // POST /api/items/:id/copy
+  const copyMatch = path.match(/^\/api\/items\/([^/]+)\/copy$/);
+  if (copyMatch && request.method === "POST") {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const id = decodeURIComponent(copyMatch[1]!);
+    const body = (await request.json().catch(() => ({}))) as {
+      targetParentId?: string;
+      name?: string;
+    };
+    const targetParentId =
+      !body.targetParentId || body.targetParentId === "root"
+        ? storageCfg.rootFolderId
+        : body.targetParentId;
+
+    const [{ item: srcItem }] = await Promise.all([
+      deps.rootGuard.assertInsideRoot(id),
+      deps.rootGuard.assertInsideRoot(targetParentId),
+    ]);
+
+    const copiedItems: IndexedItem[] = [];
+    let primaryCopy: IndexedItem;
+
+    if (srcItem.mimeType === "application/vnd.google-apps.folder") {
+      const targetName = body.name?.trim() || `Copy of ${srcItem.name}`;
+      primaryCopy = await copyFolderRecursive(
+        id,
+        targetParentId,
+        targetName,
+        deps,
+        copiedItems
+      );
+    } else {
+      const targetName = body.name?.trim() || `Copy of ${srcItem.name}`;
+      const copied = await deps.provider.copyItem(id, targetParentId, targetName, {
+        as_up: deps.auth.email,
+      });
+      primaryCopy = mapStorageItemToIndexed(copied, targetParentId);
+      copiedItems.push(primaryCopy);
+    }
+
+    await deps.d1.upsertItems(copiedItems);
+    await deps.kvStore.bumpCacheVersion();
+    await Promise.all([
+      deps.d1.recordAuditLog({
+        userEmail: deps.auth.email,
+        action: "copy",
+        targetId: primaryCopy.driveId,
+        targetName: primaryCopy.name,
+        details: { sourceId: id, targetParentId, count: copiedItems.length },
+        ipAddress: deps.ip,
+        userAgent: deps.ua,
+      }),
+      deps.d1.recordActivity({
+        driveId: primaryCopy.driveId,
+        itemName: primaryCopy.name,
+        isFolder: primaryCopy.isFolder,
+        eventType: "upload",
+        actorEmail: deps.auth.email,
+      }),
+    ]);
+
+    return jsonResponse({ item: primaryCopy, count: copiedItems.length }, 201);
+  }
+
+  // GET /api/files/:id
+  const fileMetaMatch = path.match(/^\/api\/files\/([^/]+)$/);
+  if (fileMetaMatch && request.method === "GET") {
+    const id = decodeURIComponent(fileMetaMatch[1]!);
+    await deps.rootGuard.assertInsideRoot(id);
+    const item = await deps.d1.getItemById(id, deps.auth.email);
+    if (!item) return errorResponse(404, "File not found");
+
+    const breadcrumbs = await deps.d1.getDynamicBreadcrumbs(
+      item.parentId,
+      storageCfg.rootFolderId,
+      storageCfg.allowedRootFolderName || "AirShare"
+    );
+    return jsonResponse({
+      item,
+      breadcrumbs,
+      permissions: {
+        canMutate: canMutateItem(item, deps.auth.email, deps.auth.role),
+        canPermanentDelete: deps.auth.role !== "user",
+      },
+    });
+  }
+
+  // GET /api/files/:id/versions
+  const versionsMatch = path.match(/^\/api\/files\/([^/]+)\/versions$/);
+  if (versionsMatch && request.method === "GET") {
+    const id = decodeURIComponent(versionsMatch[1]!);
+    await deps.rootGuard.assertInsideRoot(id);
+    const revisions = await deps.provider.listRevisions(id);
+    return jsonResponse({ revisions });
+  }
+
+  // GET /api/files/:id/versions/:revId/download
+  const revDownloadMatch = path.match(
+    /^\/api\/files\/([^/]+)\/versions\/([^/]+)\/download$/
+  );
+  if (revDownloadMatch && request.method === "GET") {
+    const id = decodeURIComponent(revDownloadMatch[1]!);
+    const revId = decodeURIComponent(revDownloadMatch[2]!);
+    const { item } = await deps.rootGuard.assertInsideRoot(id);
+    const mediaRes = await deps.provider.getRevisionMedia(id, revId);
+    const safeName = safeFileName(item.name);
+
+    await Promise.all([
+      deps.d1.incrementDailyStat("downloads", deps.auth.email),
+      deps.d1.recordActivity({
+        driveId: id,
+        itemName: item.name,
+        isFolder: false,
+        eventType: "download",
+        actorEmail: deps.auth.email,
+      }),
+    ]);
+
+    const headers = new Headers(mediaRes.headers);
+    headers.set(
+      "Content-Disposition",
+      `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(item.name)}`
+    );
+    return new Response(mediaRes.body, { status: 200, headers });
+  }
+
+  // POST /api/files/:id/versions/:revId/restore
+  const revRestoreMatch = path.match(
+    /^\/api\/files\/([^/]+)\/versions\/([^/]+)\/restore$/
+  );
+  if (revRestoreMatch && request.method === "POST") {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const id = decodeURIComponent(revRestoreMatch[1]!);
+    const revId = decodeURIComponent(revRestoreMatch[2]!);
+    await deps.rootGuard.assertInsideRoot(id);
+    const existing = await deps.d1.getItemById(id, deps.auth.email);
+    if (!existing) return errorResponse(404, "File not found");
+
+    if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
+      return errorResponse(
+        403,
+        "Permission denied: only the uploader or an administrator can restore file versions."
+      );
+    }
+
+    const updated = await deps.provider.restoreRevision(id, revId, existing.mimeType);
+    const indexed = mapStorageItemToIndexed(updated, existing.parentId);
+    indexed.uploadedBy = existing.uploadedBy;
+    await deps.d1.upsertItems([indexed]);
+    await deps.kvStore.bumpCacheVersion();
+    await Promise.all([
+      deps.d1.recordAuditLog({
+        userEmail: deps.auth.email,
+        action: "version_restore",
+        targetId: id,
+        targetName: existing.name,
+        details: { revisionId: revId },
+        ipAddress: deps.ip,
+        userAgent: deps.ua,
+      }),
+      deps.d1.recordActivity({
+        driveId: id,
+        itemName: existing.name,
+        isFolder: false,
+        eventType: "modify",
+        actorEmail: deps.auth.email,
+      }),
+    ]);
+
+    return jsonResponse({ item: indexed });
+  }
+
+  // GET /api/files/:id/stream (supports HTTP Range 206, Export, and Edge Cache)
+  const streamMatch = path.match(/^\/api\/files\/([^/]+)\/stream$/);
+  if (streamMatch && request.method === "GET") {
+    const id = decodeURIComponent(streamMatch[1]!);
+    const { item } = await deps.rootGuard.assertInsideRoot(id);
+    const isDownload = url.searchParams.get("download") === "1";
+    const exportPref = url.searchParams.get("export") === "office" ? "office" : "pdf";
+    const rangeHeader = request.headers.get("Range");
+
+    const exportSpec = getGoogleExportMime(item.mimeType, exportPref);
+    const downloadName = exportSpec
+      ? `${item.name}.${exportSpec.extension}`
+      : item.name;
+    const safeName = safeFileName(downloadName);
+    const disposition = isDownload
+      ? `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
+      : `inline; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
+
+    const cacheVersion = await deps.kvStore.getCacheVersion();
+    const cacheKey = `stream:${id}:${item.modifiedTime}:${exportSpec ? exportPref : rangeHeader || "full"}:${isDownload ? "dl" : "in"}`;
+    const cachedRes = await deps.cacheStore.getResponse(cacheKey, cacheVersion);
+
+    if (isDownload || !rangeHeader || rangeHeader.startsWith("bytes=0-")) {
+      const recordPromises = [
+        deps.d1.incrementDailyStat("downloads", deps.auth.email),
+        deps.d1.recordActivity({
+          driveId: id,
+          itemName: item.name,
+          isFolder: false,
+          eventType: "download",
+          actorEmail: deps.auth.email,
+        }),
+      ];
+      if (deps.waitUntil) deps.waitUntil(Promise.all(recordPromises));
+      else await Promise.all(recordPromises);
+    }
+
+    if (cachedRes) {
+      const headers = new Headers(cachedRes.headers);
+      headers.set("X-AirShare-Cache", "HIT");
+      headers.set("Content-Disposition", disposition);
+      return new Response(cachedRes.body, { status: cachedRes.status, headers });
+    }
+
+    const upstream = exportSpec
+      ? await deps.provider.exportFile(id, exportSpec.mimeType)
+      : await deps.provider.streamFile(id, rangeHeader);
+
+    const headers = new Headers(upstream.headers);
+    headers.set("Content-Type", exportSpec ? exportSpec.mimeType : item.mimeType);
+    headers.set("Content-Disposition", disposition);
+    headers.set("Accept-Ranges", exportSpec ? "none" : "bytes");
+    headers.set("X-AirShare-Cache", "MISS");
+
+    const response = new Response(upstream.body, {
+      status: upstream.status,
+      headers,
+    });
+
+    const contentLength = Number(headers.get("Content-Length") || "0");
+    if (
+      (upstream.status === 200 || upstream.status === 206) &&
+      contentLength > 0 &&
+      contentLength <= 10 * 1024 * 1024
+    ) {
+      await deps.cacheStore.putResponse(cacheKey, cacheVersion, response.clone(), 1800);
+    }
+
+    return response;
+  }
+
+  // GET /api/files/:id/thumbnail
+  const thumbMatch = path.match(/^\/api\/files\/([^/]+)\/thumbnail$/);
+  if (thumbMatch && request.method === "GET") {
+    const id = decodeURIComponent(thumbMatch[1]!);
+    const { item } = await deps.rootGuard.assertInsideRoot(id);
+    const cacheVersion = await deps.kvStore.getCacheVersion();
+    const cacheKey = `thumb:${id}:${item.modifiedTime}`;
+    const cached = await deps.cacheStore.getResponse(cacheKey, cacheVersion);
+    if (cached) {
+      const headers = new Headers(cached.headers);
+      headers.set("X-AirShare-Cache", "HIT");
+      return new Response(cached.body, { status: 200, headers });
+    }
+
+    const upstream = await deps.provider.fetchThumbnail(id, item.thumbnailLink);
+    const out = new Response(upstream.body, {
+      status: 200,
+      headers: {
+        "Content-Type": upstream.headers.get("Content-Type") || "image/png",
+        "X-AirShare-Cache": "MISS",
+      },
+    });
+    await deps.cacheStore.putResponse(cacheKey, cacheVersion, out.clone(), 3600);
+    return out;
+  }
+
+  // GET /api/search
+  if (path === "/api/search" && request.method === "GET") {
+    await ensureInitialSync();
+    const { sortField, sortOrder } = parseSort(url);
+    const { limit, offset } = parsePagination(url);
+
+    const query = url.searchParams.get("q") || undefined;
+    const rawFolderId = url.searchParams.get("folderId") || undefined;
+    const folderId =
+      rawFolderId === "root" ? storageCfg.rootFolderId : rawFolderId;
+    if (folderId) {
+      await deps.rootGuard.assertInsideRoot(folderId);
+    }
+
+    const category = url.searchParams.get("category") || undefined;
+    const extension = url.searchParams.get("extension") || undefined;
+    const owner = url.searchParams.get("owner") || undefined;
+    const dateFromRaw = url.searchParams.get("dateFrom");
+    const dateToRaw = url.searchParams.get("dateTo");
+    const dateFrom = dateFromRaw ? Number(dateFromRaw) : undefined;
+    const dateTo = dateToRaw ? Number(dateToRaw) : undefined;
+
+    const cacheVersion = await deps.kvStore.getCacheVersion();
+    const cacheKey = `search:${deps.auth.email}:${url.search}:${sortField}:${sortOrder}`;
+    const cached = await deps.cacheStore.getJson(cacheKey, cacheVersion);
+    if (cached) {
+      return jsonResponse(cached, 200, { "X-AirShare-Cache": "HIT" });
+    }
+
+    const res = await deps.d1.searchItems({
+      query,
+      folderId,
+      rootFolderId: storageCfg.rootFolderId,
+      category,
+      extension,
+      owner,
+      dateFrom: Number.isFinite(dateFrom) ? dateFrom : undefined,
+      dateTo: Number.isFinite(dateTo) ? dateTo : undefined,
+      userEmail: deps.auth.email,
+      sortField,
+      sortOrder,
+      limit,
+      offset,
+    });
+
+    await deps.cacheStore.putJson(cacheKey, cacheVersion, res, 15);
+    return jsonResponse(res, 200, { "X-AirShare-Cache": "MISS" });
+  }
+
+  // GET /api/activity
+  if (path === "/api/activity" && request.method === "GET") {
+    const eventType = url.searchParams.get("type") || undefined;
+    const { limit, offset } = parsePagination(url);
+    const events = await deps.d1.listActivity({ eventType, limit, offset });
+    return jsonResponse({ events });
+  }
+
+  // GET /api/stars
+  if (path === "/api/stars" && request.method === "GET") {
+    const { sortField, sortOrder } = parseSort(url);
+    const { limit, offset } = parsePagination(url);
+    const result = await deps.d1.listStarred({
+      userEmail: deps.auth.email,
+      sortField,
+      sortOrder,
+      limit,
+      offset,
+    });
+    return jsonResponse(result);
+  }
+
+  // POST / DELETE /api/stars/:id
+  const starMatch = path.match(/^\/api\/stars\/([^/]+)$/);
+  if (starMatch && (request.method === "POST" || request.method === "DELETE")) {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const id = decodeURIComponent(starMatch[1]!);
+    await deps.rootGuard.assertInsideRoot(id);
+    const starred = request.method === "POST";
+    await deps.d1.toggleStar(deps.auth.email, id, starred);
+    await deps.kvStore.bumpCacheVersion();
+    return jsonResponse({ driveId: id, starred });
+  }
+
+  // POST or GET /api/sync
+  if (path === "/api/sync" && (request.method === "POST" || request.method === "GET")) {
+    if (request.method === "POST") {
+      const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+      if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+    }
+    const summary = await deps.syncEngine.deltaSync();
+    return jsonResponse(summary);
+  }
+
+  return null;
+}
