@@ -4,6 +4,7 @@ import {
   authenticateAdminSession,
   errorResponse,
   jsonResponse,
+  safeDecodeParam,
   verifyOriginAndCsrf,
 } from "../middleware/security";
 import type { D1Repo } from "../repositories/d1Repo";
@@ -187,7 +188,7 @@ export async function handleAdminRoutes(
     const check = await requireSuper();
     if (!check.ok) return check.response;
 
-    const targetEmail = normalizeEmail(decodeURIComponent(adminPassMatch[1]!));
+    const targetEmail = normalizeEmail(safeDecodeParam(adminPassMatch[1]!));
     const body = (await request.json().catch(() => ({}))) as { password?: string };
     if (!body.password || body.password.length < 10) {
       return errorResponse(400, "New password must be at least 10 characters");
@@ -214,7 +215,7 @@ export async function handleAdminRoutes(
     const check = await requireSuper();
     if (!check.ok) return check.response;
 
-    const targetEmail = normalizeEmail(decodeURIComponent(adminDelMatch[1]!));
+    const targetEmail = normalizeEmail(safeDecodeParam(adminDelMatch[1]!));
     const superEmail = normalizeEmail(
       deps.env.SUPER_ADMIN_EMAIL || "inboxashikulislam@gmail.com"
     );

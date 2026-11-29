@@ -120,7 +120,7 @@ describe("Resumable direct-to-Drive uploader", () => {
     });
 
     const progressUpdates: number[] = [];
-    const driveId = await uploadFileResumable({
+    const result = await uploadFileResumable({
       file,
       parentId: "parent1",
       requestSession: async () => {
@@ -139,7 +139,7 @@ describe("Resumable direct-to-Drive uploader", () => {
       onProgress: (uploaded) => progressUpdates.push(uploaded),
     });
 
-    expect(driveId).toBe("drive_new_123");
+    expect(result).toEqual({ driveId: "drive_new_123", mode: "create" });
     expect(uploadedRanges).toEqual([
       "bytes */600000",
       "bytes 262144-524287/600000",
@@ -147,5 +147,52 @@ describe("Resumable direct-to-Drive uploader", () => {
     ]);
     expect(storeMap.has(fingerprint)).toBe(false);
     expect(progressUpdates[progressUpdates.length - 1]).toBe(600_000);
+  });
+
+  it("preserves persisted overwrite mode when resuming an interrupted upload", async () => {
+    const file = new File([new Uint8Array(100).fill(66)], "existing.pdf", {
+      type: "application/pdf",
+    });
+    const storeMap = new Map<string, PersistedUploadState>();
+    const fingerprint = `${file.name}:${file.size}:${file.lastModified}:parent1`;
+
+    storeMap.set(fingerprint, {
+      fingerprint,
+      sessionUri: "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&id=u2",
+      mode: "overwrite",
+      resolvedName: "existing.pdf",
+      parentId: "parent1",
+      chunkSizeBytes: 262_144,
+      uploadedBytes: 0,
+      updatedAt: Date.now(),
+    });
+
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("Content-Range") || "";
+      if (range === "bytes */100") {
+        return new Response(null, { status: 308 });
+      }
+      return new Response(JSON.stringify({ id: "drive_existing_99" }), { status: 200 });
+    });
+
+    const result = await uploadFileResumable({
+      file,
+      parentId: "parent1",
+      requestSession: async () => {
+        throw new Error("Should not create a new session");
+      },
+      fetchFn: fetchMock as unknown as typeof fetch,
+      storage: {
+        get: async (k) => storeMap.get(k) ?? null,
+        set: async (k, v) => {
+          storeMap.set(k, v);
+        },
+        remove: async (k) => {
+          storeMap.delete(k);
+        },
+      },
+    });
+
+    expect(result).toEqual({ driveId: "drive_existing_99", mode: "overwrite" });
   });
 });

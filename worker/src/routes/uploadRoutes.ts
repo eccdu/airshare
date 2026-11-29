@@ -46,6 +46,17 @@ export async function handleUploadRoutes(
     const name = body.name?.trim();
     if (!name) return errorResponse(400, "Filename is required");
 
+    const rawSize = body.sizeBytes === undefined ? 0 : body.sizeBytes;
+    if (
+      typeof rawSize !== "number" ||
+      !Number.isFinite(rawSize) ||
+      !Number.isInteger(rawSize) ||
+      rawSize < 0
+    ) {
+      return errorResponse(400, "sizeBytes must be a non-negative integer");
+    }
+    const sizeBytes = rawSize;
+
     const parentId =
       !body.parentId || body.parentId === "root"
         ? storageCfg.rootFolderId
@@ -53,7 +64,6 @@ export async function handleUploadRoutes(
     await deps.rootGuard.assertInsideRoot(parentId);
 
     const mimeType = body.mimeType || "application/octet-stream";
-    const sizeBytes = Number(body.sizeBytes ?? 0);
     const origin =
       request.headers.get("Origin") || new URL(deps.env.FRONTEND_URL).origin;
 

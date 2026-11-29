@@ -19,7 +19,19 @@ export function ZipViewer({ url }: { url: string }) {
     let cancelled = false;
     setLoading(true);
     fetch(url)
-      .then((r) => r.arrayBuffer())
+      .then(async (r) => {
+        if (!r.ok) {
+          let msg = `Failed to load archive (${r.status})`;
+          try {
+            const parsed = (await r.json()) as { error?: string };
+            if (parsed.error) msg = parsed.error;
+          } catch {
+            // Non-JSON error body
+          }
+          throw new Error(msg);
+        }
+        return r.arrayBuffer();
+      })
       .then((buf) => JSZip.loadAsync(buf))
       .then((zip) => {
         if (cancelled) return;
@@ -51,7 +63,12 @@ export function ZipViewer({ url }: { url: string }) {
   }
   if (error) {
     return (
-      <div style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}>{error}</div>
+      <div
+        role="alert"
+        style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}
+      >
+        {error}
+      </div>
     );
   }
 

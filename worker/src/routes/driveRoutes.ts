@@ -8,6 +8,7 @@ import {
   type AuthenticatedContext,
   errorResponse,
   jsonResponse,
+  safeDecodeParam,
   verifyOriginAndCsrf,
 } from "../middleware/security";
 import type { CacheStore } from "../repositories/cacheStore";
@@ -161,7 +162,7 @@ export async function handleDriveRoutes(
   const folderChildrenMatch = path.match(/^\/api\/folders\/([^/]+)\/children$/);
   if (folderChildrenMatch && request.method === "GET") {
     await ensureInitialSync();
-    const rawId = decodeURIComponent(folderChildrenMatch[1]!);
+    const rawId = safeDecodeParam(folderChildrenMatch[1]!);
     const folderId = rawId === "root" ? storageCfg.rootFolderId : rawId;
 
     await deps.rootGuard.assertInsideRoot(folderId);
@@ -176,7 +177,7 @@ export async function handleDriveRoutes(
       return jsonResponse(cached, 200, { "X-AirShare-Cache": "HIT" });
     }
 
-    const [listing, breadcrumbs] = await Promise.all([
+    const [listing, breadcrumbs, totalStorageUsedBytes] = await Promise.all([
       deps.d1.listFolderChildren({
         parentId: folderId,
         userEmail: deps.auth.email,
@@ -190,6 +191,7 @@ export async function handleDriveRoutes(
         storageCfg.rootFolderId,
         storageCfg.allowedRootFolderName || "AirShare"
       ),
+      deps.d1.getTotalStorageUsedBytes(),
     ]);
 
     const payload = {
@@ -200,6 +202,7 @@ export async function handleDriveRoutes(
       total: listing.total,
       limit,
       offset,
+      totalStorageUsedBytes,
     };
 
     await deps.cacheStore.putJson(cacheKey, cacheVersion, payload, 30);
@@ -261,7 +264,7 @@ export async function handleDriveRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(renameMatch[1]!);
+    const id = safeDecodeParam(renameMatch[1]!);
     if (id === storageCfg.rootFolderId) {
       return errorResponse(403, "Cannot rename the AirShare root folder");
     }
@@ -312,7 +315,7 @@ export async function handleDriveRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(moveMatch[1]!);
+    const id = safeDecodeParam(moveMatch[1]!);
     if (id === storageCfg.rootFolderId) {
       return errorResponse(403, "Cannot move the AirShare root folder");
     }
@@ -393,7 +396,7 @@ export async function handleDriveRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(copyMatch[1]!);
+    const id = safeDecodeParam(copyMatch[1]!);
     const body = (await request.json().catch(() => ({}))) as {
       targetParentId?: string;
       name?: string;
@@ -456,7 +459,7 @@ export async function handleDriveRoutes(
   // GET /api/files/:id
   const fileMetaMatch = path.match(/^\/api\/files\/([^/]+)$/);
   if (fileMetaMatch && request.method === "GET") {
-    const id = decodeURIComponent(fileMetaMatch[1]!);
+    const id = safeDecodeParam(fileMetaMatch[1]!);
     const item = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
 
     const breadcrumbs = await deps.d1.getDynamicBreadcrumbs(
@@ -477,7 +480,7 @@ export async function handleDriveRoutes(
   // GET /api/files/:id/versions
   const versionsMatch = path.match(/^\/api\/files\/([^/]+)\/versions$/);
   if (versionsMatch && request.method === "GET") {
-    const id = decodeURIComponent(versionsMatch[1]!);
+    const id = safeDecodeParam(versionsMatch[1]!);
     await deps.rootGuard.assertInsideRoot(id);
     const revisions = await deps.provider.listRevisions(id);
     return jsonResponse({ revisions });
@@ -488,8 +491,8 @@ export async function handleDriveRoutes(
     /^\/api\/files\/([^/]+)\/versions\/([^/]+)\/download$/
   );
   if (revDownloadMatch && request.method === "GET") {
-    const id = decodeURIComponent(revDownloadMatch[1]!);
-    const revId = decodeURIComponent(revDownloadMatch[2]!);
+    const id = safeDecodeParam(revDownloadMatch[1]!);
+    const revId = safeDecodeParam(revDownloadMatch[2]!);
     const { item } = await deps.rootGuard.assertInsideRoot(id);
     const mediaRes = await deps.provider.getRevisionMedia(id, revId);
     const safeName = safeFileName(item.name);
@@ -521,8 +524,8 @@ export async function handleDriveRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(revRestoreMatch[1]!);
-    const revId = decodeURIComponent(revRestoreMatch[2]!);
+    const id = safeDecodeParam(revRestoreMatch[1]!);
+    const revId = safeDecodeParam(revRestoreMatch[2]!);
     const existing = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
 
     if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
@@ -562,7 +565,7 @@ export async function handleDriveRoutes(
   // GET /api/files/:id/stream (supports HTTP Range 206, Export, and Edge Cache)
   const streamMatch = path.match(/^\/api\/files\/([^/]+)\/stream$/);
   if (streamMatch && request.method === "GET") {
-    const id = decodeURIComponent(streamMatch[1]!);
+    const id = safeDecodeParam(streamMatch[1]!);
     const { item } = await deps.rootGuard.assertInsideRoot(id);
     const isDownload = url.searchParams.get("download") === "1";
     const exportPref = url.searchParams.get("export") === "office" ? "office" : "pdf";
@@ -640,7 +643,7 @@ export async function handleDriveRoutes(
   // GET /api/files/:id/thumbnail
   const thumbMatch = path.match(/^\/api\/files\/([^/]+)\/thumbnail$/);
   if (thumbMatch && request.method === "GET") {
-    const id = decodeURIComponent(thumbMatch[1]!);
+    const id = safeDecodeParam(thumbMatch[1]!);
     const { item } = await deps.rootGuard.assertInsideRoot(id);
     const cacheVersion = await deps.kvStore.getCacheVersion();
     const cacheKey = `thumb:${id}:${item.modifiedTime}`;
@@ -694,24 +697,28 @@ export async function handleDriveRoutes(
       return jsonResponse(cached, 200, { "X-AirShare-Cache": "HIT" });
     }
 
-    const res = await deps.d1.searchItems({
-      query,
-      folderId,
-      rootFolderId: storageCfg.rootFolderId,
-      category,
-      extension,
-      owner,
-      dateFrom: Number.isFinite(dateFrom) ? dateFrom : undefined,
-      dateTo: Number.isFinite(dateTo) ? dateTo : undefined,
-      userEmail: deps.auth.email,
-      sortField,
-      sortOrder,
-      limit,
-      offset,
-    });
+    const [res, totalStorageUsedBytes] = await Promise.all([
+      deps.d1.searchItems({
+        query,
+        folderId,
+        rootFolderId: storageCfg.rootFolderId,
+        category,
+        extension,
+        owner,
+        dateFrom: Number.isFinite(dateFrom) ? dateFrom : undefined,
+        dateTo: Number.isFinite(dateTo) ? dateTo : undefined,
+        userEmail: deps.auth.email,
+        sortField,
+        sortOrder,
+        limit,
+        offset,
+      }),
+      deps.d1.getTotalStorageUsedBytes(),
+    ]);
 
-    await deps.cacheStore.putJson(cacheKey, cacheVersion, res, 15);
-    return jsonResponse(res, 200, { "X-AirShare-Cache": "MISS" });
+    const payload = { ...res, totalStorageUsedBytes };
+    await deps.cacheStore.putJson(cacheKey, cacheVersion, payload, 15);
+    return jsonResponse(payload, 200, { "X-AirShare-Cache": "MISS" });
   }
 
   // GET /api/activity
@@ -726,14 +733,17 @@ export async function handleDriveRoutes(
   if (path === "/api/stars" && request.method === "GET") {
     const { sortField, sortOrder } = parseSort(url);
     const { limit, offset } = parsePagination(url);
-    const result = await deps.d1.listStarred({
-      userEmail: deps.auth.email,
-      sortField,
-      sortOrder,
-      limit,
-      offset,
-    });
-    return jsonResponse(result);
+    const [result, totalStorageUsedBytes] = await Promise.all([
+      deps.d1.listStarred({
+        userEmail: deps.auth.email,
+        sortField,
+        sortOrder,
+        limit,
+        offset,
+      }),
+      deps.d1.getTotalStorageUsedBytes(),
+    ]);
+    return jsonResponse({ ...result, totalStorageUsedBytes });
   }
 
   // POST / DELETE /api/stars/:id
@@ -742,7 +752,7 @@ export async function handleDriveRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(starMatch[1]!);
+    const id = safeDecodeParam(starMatch[1]!);
     await deps.rootGuard.assertInsideRoot(id);
     const starred = request.method === "POST";
     await deps.d1.toggleStar(deps.auth.email, id, starred);

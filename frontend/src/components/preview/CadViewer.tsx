@@ -64,15 +64,23 @@ export function CadViewer({ url, extension }: CadViewerProps) {
           roughness: 0.45,
         });
 
+        const fetchChecked = async (label: string): Promise<Response> => {
+          const res = await fetch(url);
+          if (!res.ok) {
+            throw new Error(`Failed to load ${label} model (${res.status})`);
+          }
+          return res;
+        };
+
         if (ext === "stl") {
-          const buf = await (await fetch(url)).arrayBuffer();
+          const buf = await (await fetchChecked("STL")).arrayBuffer();
           if (cancelled) return;
           const geometry = new STLLoader().parse(buf);
           const mesh = new THREE.Mesh(geometry, material);
           scene.add(mesh);
           fitCameraToObject(mesh);
         } else if (ext === "obj") {
-          const text = await (await fetch(url)).text();
+          const text = await (await fetchChecked("OBJ")).text();
           if (cancelled) return;
           const obj = new OBJLoader().parse(text);
           obj.traverse((child) => {
@@ -83,14 +91,14 @@ export function CadViewer({ url, extension }: CadViewerProps) {
           scene.add(obj);
           fitCameraToObject(obj);
         } else if (ext === "gltf" || ext === "glb") {
-          const buf = await (await fetch(url)).arrayBuffer();
+          const buf = await (await fetchChecked("GLTF/GLB")).arrayBuffer();
           if (cancelled) return;
           new GLTFLoader().parse(buf, "", (gltf) => {
             scene.add(gltf.scene);
             fitCameraToObject(gltf.scene);
           });
         } else if (ext === "dxf") {
-          const text = await (await fetch(url)).text();
+          const text = await (await fetchChecked("DXF")).text();
           if (cancelled) return;
           const parsed = new DxfParser().parseSync(text);
           const group = new THREE.Group();
@@ -141,7 +149,12 @@ export function CadViewer({ url, extension }: CadViewerProps) {
 
   if (error) {
     return (
-      <div style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}>{error}</div>
+      <div
+        role="alert"
+        style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}
+      >
+        {error}
+      </div>
     );
   }
 

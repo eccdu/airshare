@@ -6,7 +6,12 @@ import {
 } from "../auth/rbac";
 import { resolveVerifiedItem } from "../drive/resolveItem";
 import { mapStorageItemToIndexed } from "../drive/syncEngine";
-import { errorResponse, jsonResponse, verifyOriginAndCsrf } from "../middleware/security";
+import {
+  errorResponse,
+  jsonResponse,
+  safeDecodeParam,
+  verifyOriginAndCsrf,
+} from "../middleware/security";
 import type { SortField, SortOrder } from "../repositories/d1Repo";
 import type { AuthedRouteDeps } from "./driveRoutes";
 
@@ -24,7 +29,7 @@ export async function handleTrashRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(softDeleteMatch[1]!);
+    const id = safeDecodeParam(softDeleteMatch[1]!);
     if (id === storageCfg.rootFolderId) {
       return errorResponse(403, "Cannot delete the AirShare root folder");
     }
@@ -89,15 +94,18 @@ export async function handleTrashRoutes(
     const limit = Math.max(1, Math.min(250, Number(url.searchParams.get("limit") || "100")));
     const offset = Math.max(0, Number(url.searchParams.get("offset") || "0"));
 
-    const res = await deps.d1.listTrash({
-      userEmail: deps.auth.email,
-      isAdmin: isAdminRole(deps.auth.role),
-      sortField,
-      sortOrder,
-      limit,
-      offset,
-    });
-    return jsonResponse(res);
+    const [res, totalStorageUsedBytes] = await Promise.all([
+      deps.d1.listTrash({
+        userEmail: deps.auth.email,
+        isAdmin: isAdminRole(deps.auth.role),
+        sortField,
+        sortOrder,
+        limit,
+        offset,
+      }),
+      deps.d1.getTotalStorageUsedBytes(),
+    ]);
+    return jsonResponse({ ...res, totalStorageUsedBytes });
   }
 
   // POST /api/trash/:id/restore
@@ -106,7 +114,7 @@ export async function handleTrashRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const id = decodeURIComponent(restoreMatch[1]!);
+    const id = safeDecodeParam(restoreMatch[1]!);
     const item = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
     if (!item.isTrashed) {
       return errorResponse(404, "Trashed item not found");
@@ -172,7 +180,7 @@ export async function handleTrashRoutes(
       );
     }
 
-    const id = decodeURIComponent(permDeleteMatch[1]!);
+    const id = safeDecodeParam(permDeleteMatch[1]!);
     if (id === storageCfg.rootFolderId) {
       return errorResponse(403, "Cannot delete the AirShare root folder");
     }

@@ -13,6 +13,12 @@ interface MoveModalProps {
 export function MoveModal({ items, open, onClose, onMove }: MoveModalProps) {
   const { api } = useAuth();
   const [browseFolderId, setBrowseFolderId] = useState("root");
+
+  useEffect(() => {
+    if (open) {
+      setBrowseFolderId("root");
+    }
+  }, [open]);
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbSegment[]>([]);
   const [folders, setFolders] = useState<DriveItem[]>([]);
   const [loading, setLoading] = useState(false);

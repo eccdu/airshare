@@ -50,6 +50,7 @@ export interface FolderChildrenResponse {
   total: number;
   limit: number;
   offset: number;
+  totalStorageUsedBytes?: number;
 }
 
 export interface RevisionItem {

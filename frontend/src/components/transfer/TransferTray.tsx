@@ -13,6 +13,17 @@ export function TransferTray() {
   const activeCount = tasks.filter(
     (t) => t.status === "queued" || t.status === "uploading"
   ).length;
+  const pausedCount = tasks.filter((t) => t.status === "paused").length;
+  const errorCount = tasks.filter((t) => t.status === "error").length;
+
+  const headerLabel =
+    activeCount > 0
+      ? `Uploading ${activeCount} item${activeCount > 1 ? "s" : ""}`
+      : pausedCount > 0
+        ? `${pausedCount} upload${pausedCount > 1 ? "s" : ""} paused`
+        : errorCount > 0
+          ? `${errorCount} upload${errorCount > 1 ? "s" : ""} failed`
+          : `${tasks.length} upload${tasks.length > 1 ? "s" : ""} finished`;
 
   return (
     <section
@@ -44,11 +55,7 @@ export function TransferTray() {
           fontWeight: 500,
         }}
       >
-        <span>
-          {activeCount > 0
-            ? `Uploading ${activeCount} item${activeCount > 1 ? "s" : ""}`
-            : `${tasks.length} upload${tasks.length > 1 ? "s" : ""} finished`}
-        </span>
+        <span>{headerLabel}</span>
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
           <button
             type="button"

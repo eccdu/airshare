@@ -85,6 +85,15 @@ export function ItemGrid({
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
 
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearLongPressTimer(), []);
+
   useEffect(() => {
     const el = scrollElementRef.current;
     if (!el) return;
@@ -112,6 +121,7 @@ export function ItemGrid({
     count: rowCount,
     getScrollElement: () => scrollElementRef.current,
     estimateSize: () => estimatedRowHeight,
+    initialRect: { width: 1024, height: 600 },
     overscan: 4,
   });
 
@@ -170,6 +180,7 @@ export function ItemGrid({
                   onTouchStart={(e) => {
                     const touch = e.touches[0];
                     if (!touch) return;
+                    clearLongPressTimer();
                     longPressTimerRef.current = window.setTimeout(() => {
                       onItemContextMenu(item, {
                         clientX: touch.clientX,
@@ -177,12 +188,9 @@ export function ItemGrid({
                       } as unknown as React.MouseEvent);
                     }, 520);
                   }}
-                  onTouchEnd={() => {
-                    if (longPressTimerRef.current) {
-                      window.clearTimeout(longPressTimerRef.current);
-                      longPressTimerRef.current = null;
-                    }
-                  }}
+                  onTouchMove={clearLongPressTimer}
+                  onTouchEnd={clearLongPressTimer}
+                  onTouchCancel={clearLongPressTimer}
                   onDragStart={(e) => {
                     const dragIds = selectedIds.has(item.driveId)
                       ? [...selectedIds]

@@ -72,6 +72,8 @@ export function AppShell({
         onUploadFiles={onUploadFiles}
         onUploadFolder={onUploadFolder}
         storageUsedBytes={storageUsedBytes}
+        viewMode={viewMode}
+        onViewModeChange={onViewModeChange}
       />
 
       <div

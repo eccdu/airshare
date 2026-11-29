@@ -393,29 +393,21 @@ export class D1Repo {
   }
 
   async collectSubtreeFolderIds(folderId: string): Promise<string[]> {
-    const folderIds: string[] = [folderId];
-    const queue: string[] = [folderId];
-    const visited = new Set<string>([folderId]);
-
-    while (queue.length > 0) {
-      const batch = queue.splice(0, 25);
-      const placeholders = batch.map(() => "?").join(", ");
-      const res = await this.db
-        .prepare(
-          `SELECT drive_id FROM files_index WHERE parent_id IN (${placeholders}) AND is_folder = 1 AND is_trashed = 0`
-        )
-        .bind(...batch)
-        .all<{ drive_id: string }>();
-
-      for (const row of res.results) {
-        if (!visited.has(row.drive_id)) {
-          visited.add(row.drive_id);
-          folderIds.push(row.drive_id);
-          queue.push(row.drive_id);
-        }
-      }
-    }
-    return folderIds;
+    const res = await this.db
+      .prepare(
+        `WITH RECURSIVE subtree(drive_id) AS (
+           SELECT ?
+           UNION
+           SELECT f.drive_id
+           FROM files_index f
+           JOIN subtree s ON f.parent_id = s.drive_id
+           WHERE f.is_folder = 1 AND f.is_trashed = 0
+         )
+         SELECT drive_id FROM subtree`
+      )
+      .bind(folderId)
+      .all<{ drive_id: string }>();
+    return res.results.map((r) => r.drive_id);
   }
 
   async markTrashed(driveIds: string[], trashedBy: string, trashedAt: number): Promise<void> {
@@ -545,11 +537,21 @@ export class D1Repo {
       bindings.push(`%${escapeLike(params.query.trim().toLowerCase())}%`);
     }
 
-    if (params.folderId && params.folderId !== params.rootFolderId) {
-      const folderIds = await this.collectSubtreeFolderIds(params.folderId);
-      const placeholders = folderIds.map(() => "?").join(", ");
-      conditions.push(`f.parent_id IN (${placeholders})`);
-      bindings.push(...folderIds);
+    const hasFolderScope = Boolean(params.folderId && params.folderId !== params.rootFolderId);
+    const ctePrefix = hasFolderScope
+      ? `WITH RECURSIVE subtree(drive_id) AS (
+           SELECT ?
+           UNION
+           SELECT sf.drive_id
+           FROM files_index sf
+           JOIN subtree st ON sf.parent_id = st.drive_id
+           WHERE sf.is_folder = 1 AND sf.is_trashed = 0
+         ) `
+      : "";
+    const cteBindings = hasFolderScope ? [params.folderId!] : [];
+
+    if (hasFolderScope) {
+      conditions.push(`f.parent_id IN (SELECT drive_id FROM subtree)`);
     }
 
     if (params.extension && params.extension.trim()) {
@@ -588,13 +590,13 @@ export class D1Repo {
     const orderClause = this.buildOrderClause(params.sortField, params.sortOrder);
 
     const countRow = await this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM files_index f ${whereSql}`)
-      .bind(...bindings)
+      .prepare(`${ctePrefix}SELECT COUNT(*) AS cnt FROM files_index f ${whereSql}`)
+      .bind(...cteBindings, ...bindings)
       .first<{ cnt: number }>();
 
     const rows = await this.db
       .prepare(
-        `SELECT f.*,
+        `${ctePrefix}SELECT f.*,
                 CASE WHEN s.drive_id IS NOT NULL THEN 1 ELSE 0 END AS starred,
                 ps.drive_link AS public_share_link
          FROM files_index f
@@ -604,7 +606,7 @@ export class D1Repo {
          ${orderClause}
          LIMIT ? OFFSET ?`
       )
-      .bind(params.userEmail.toLowerCase(), ...bindings, params.limit, params.offset)
+      .bind(...cteBindings, params.userEmail.toLowerCase(), ...bindings, params.limit, params.offset)
       .all<RawFileRow>();
 
     return {
@@ -908,6 +910,16 @@ export class D1Repo {
     }
 
     await this.db.batch(statements);
+  }
+
+  async getTotalStorageUsedBytes(): Promise<number> {
+    const row = await this.db
+      .prepare(
+        `SELECT COALESCE(SUM(CASE WHEN is_folder = 0 THEN size_bytes ELSE 0 END), 0) AS total_bytes
+         FROM files_index`
+      )
+      .first<{ total_bytes: number }>();
+    return Number(row?.total_bytes ?? 0);
   }
 
   async getDashboardStats(totalAdmins: number): Promise<DashboardStats> {

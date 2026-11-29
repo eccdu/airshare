@@ -245,7 +245,7 @@ export class ApiClient {
 
   async listTrash(
     params: { sort?: SortField; order?: SortOrder; limit?: number; offset?: number } = {}
-  ): Promise<{ items: DriveItem[]; total: number }> {
+  ): Promise<{ items: DriveItem[]; total: number; totalStorageUsedBytes?: number }> {
     const qs = new URLSearchParams();
     if (params.sort) qs.set("sort", params.sort);
     if (params.order) qs.set("order", params.order);
@@ -270,7 +270,7 @@ export class ApiClient {
 
   async listStarred(
     params: { sort?: SortField; order?: SortOrder; limit?: number; offset?: number } = {}
-  ): Promise<{ items: DriveItem[]; total: number }> {
+  ): Promise<{ items: DriveItem[]; total: number; totalStorageUsedBytes?: number }> {
     const qs = new URLSearchParams();
     if (params.sort) qs.set("sort", params.sort);
     if (params.order) qs.set("order", params.order);
@@ -295,7 +295,7 @@ export class ApiClient {
     order?: SortOrder;
     limit?: number;
     offset?: number;
-  }): Promise<{ items: DriveItem[]; total: number }> {
+  }): Promise<{ items: DriveItem[]; total: number; totalStorageUsedBytes?: number }> {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== "") qs.set(k, String(v));
@@ -391,6 +391,13 @@ export class ApiClient {
     return this.request("/api/admin/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
+    });
+  }
+
+  async changeOwnAdminPassword(currentPassword: string, newPassword: string): Promise<void> {
+    await this.request("/api/admin/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
     });
   }
 

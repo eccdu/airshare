@@ -6,7 +6,10 @@ import React, {
   useState,
 } from "react";
 import { ApiError } from "../api/client";
-import { uploadFileResumable } from "../api/resumableUploader";
+import {
+  indexedDbUploadStorage,
+  uploadFileResumable,
+} from "../api/resumableUploader";
 import type { DroppedFileEntry } from "../hooks/useExternalDrop";
 import type { DriveItem } from "../types/api";
 import { useAuth } from "./AuthContext";
@@ -43,6 +46,13 @@ interface TransferContextValue {
 
 const TransferContext = createContext<TransferContextValue | null>(null);
 
+class SkipUploadError extends Error {
+  constructor() {
+    super("Skipped duplicate upload");
+    this.name = "SkipUploadError";
+  }
+}
+
 export function TransferProvider({ children }: { children: React.ReactNode }) {
   const { api } = useAuth();
   const { pushToast } = useToast();
@@ -51,7 +61,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const folderCacheRef = useRef<Map<string, string>>(new Map());
-  const policyOverrideRef = useRef<"overwrite" | "keep_both" | null>(null);
+  const policyOverrideRef = useRef<"overwrite" | "keep_both" | "skip" | null>(null);
 
   const updateTask = useCallback((id: string, patch: Partial<UploadTask>) => {
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
@@ -115,48 +125,47 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
       updateTask(task.id, { status: "uploading", errorMessage: undefined });
 
       try {
-        let modeUsed: "create" | "overwrite" = "create";
-        const driveId = await uploadFileResumable({
+        const { driveId, mode } = await uploadFileResumable({
           file: task.file,
           parentId: task.targetParentId,
           signal: controller.signal,
           onProgress: (uploadedBytes) => updateTask(task.id, { uploadedBytes }),
           requestSession: async () => {
             const preferred = policyOverrideRef.current ?? undefined;
+            const initialPolicy = preferred === "skip" ? undefined : preferred;
             try {
-              const session = await api.createUploadSession({
+              return await api.createUploadSession({
                 parentId: task.targetParentId,
                 name: task.file.name,
                 mimeType: task.file.type || "application/octet-stream",
                 sizeBytes: task.file.size,
-                conflictPolicy: preferred,
+                conflictPolicy: initialPolicy,
               });
-              modeUsed = session.mode;
-              return session;
             } catch (err) {
               if (err instanceof ApiError && err.status === 409 && err.data?.conflict) {
+                if (preferred === "skip") {
+                  throw new SkipUploadError();
+                }
                 const existingFile = err.data.existingFile as DriveItem;
                 const canOverwrite = Boolean(err.data.canOverwrite);
                 const choice = await askConflict(task.file.name, existingFile, canOverwrite);
-                if (choice.policy === "skip") {
-                  throw new DOMException("Skipped duplicate file", "AbortError");
-                }
                 if (choice.applyAll) {
                   policyOverrideRef.current = choice.policy;
+                }
+                if (choice.policy === "skip") {
+                  throw new SkipUploadError();
                 }
                 const resolvedPolicy =
                   choice.policy === "overwrite" && !canOverwrite
                     ? "keep_both"
                     : choice.policy;
-                const session = await api.createUploadSession({
+                return await api.createUploadSession({
                   parentId: task.targetParentId,
                   name: task.file.name,
                   mimeType: task.file.type || "application/octet-stream",
                   sizeBytes: task.file.size,
                   conflictPolicy: resolvedPolicy,
                 });
-                modeUsed = session.mode;
-                return session;
               }
               throw err;
             }
@@ -166,7 +175,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
         await api.completeUpload({
           driveId,
           parentId: task.targetParentId,
-          mode: modeUsed,
+          mode,
         });
 
         updateTask(task.id, {
@@ -176,6 +185,10 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
         pushToast(`Uploaded ${task.file.name}`, "success");
         return true;
       } catch (err) {
+        if (err instanceof SkipUploadError) {
+          setTasks((prev) => prev.filter((t) => t.id !== task.id));
+          return false;
+        }
         if ((err as Error).name === "AbortError") {
           updateTask(task.id, { status: "paused" });
           return false;
@@ -249,7 +262,14 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
   const cancelTask = useCallback((id: string) => {
     controllersRef.current.get(id)?.abort();
-    setTasks((prev) => prev.filter((t) => t.id !== id));
+    setTasks((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (target) {
+        const fingerprint = `${target.file.name}:${target.file.size}:${target.file.lastModified}:${target.targetParentId}`;
+        void indexedDbUploadStorage.remove(fingerprint);
+      }
+      return prev.filter((t) => t.id !== id);
+    });
   }, []);
 
   const clearCompleted = useCallback(() => {

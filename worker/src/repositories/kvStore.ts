@@ -206,7 +206,7 @@ export class KvStore {
         ? Math.max(1, Math.min(365, patch.trashRetentionDays))
         : current.trashRetentionDays,
       uploadChunkBytes: patch.uploadChunkBytes
-        ? Math.max(256 * 1024, patch.uploadChunkBytes)
+        ? Math.max(256 * 1024, Math.floor(patch.uploadChunkBytes / (256 * 1024)) * 256 * 1024)
         : current.uploadChunkBytes,
       rateLimitPerMin: patch.rateLimitPerMin
         ? Math.max(30, Math.min(2000, patch.rateLimitPerMin))

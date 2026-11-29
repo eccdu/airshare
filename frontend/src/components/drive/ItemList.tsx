@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { MoreVertical, Star } from "lucide-react";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { DriveItem } from "../../types/api";
 import { FileTypeIcon } from "../../utils/fileVisuals";
 import { formatBytes, formatDateShort } from "../../utils/format";
@@ -34,10 +34,20 @@ export function ItemList({
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const longPressRef = useRef<number | null>(null);
 
+  const clearLongPressTimer = () => {
+    if (longPressRef.current) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearLongPressTimer(), []);
+
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollElementRef.current,
     estimateSize: () => rowHeight,
+    initialRect: { width: 1024, height: 600 },
     overscan: 8,
   });
 
@@ -106,6 +116,7 @@ export function ItemList({
               onTouchStart={(e) => {
                 const touch = e.touches[0];
                 if (!touch) return;
+                clearLongPressTimer();
                 longPressRef.current = window.setTimeout(() => {
                   onItemContextMenu(item, {
                     clientX: touch.clientX,
@@ -113,12 +124,9 @@ export function ItemList({
                   } as unknown as React.MouseEvent);
                 }, 520);
               }}
-              onTouchEnd={() => {
-                if (longPressRef.current) {
-                  window.clearTimeout(longPressRef.current);
-                  longPressRef.current = null;
-                }
-              }}
+              onTouchMove={clearLongPressTimer}
+              onTouchEnd={clearLongPressTimer}
+              onTouchCancel={clearLongPressTimer}
               onDragStart={(e) => {
                 const dragIds = selectedIds.has(item.driveId)
                   ? [...selectedIds]

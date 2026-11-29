@@ -13,27 +13,56 @@ export function ImageSvgViewer({ url, name, isSvg }: ImageSvgViewerProps) {
   const [rotation, setRotation] = useState(0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [svgMarkup, setSvgMarkup] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const dragRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
   const pinchDistRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setError(null);
     if (!isSvg) {
       setSvgMarkup(null);
       return;
     }
     let cancelled = false;
     fetch(url)
-      .then((r) => r.text())
+      .then(async (r) => {
+        if (!r.ok) {
+          let msg = `Failed to load SVG (${r.status})`;
+          try {
+            const parsed = (await r.json()) as { error?: string };
+            if (parsed.error) msg = parsed.error;
+          } catch {
+            // Non-JSON body
+          }
+          throw new Error(msg);
+        }
+        return r.text();
+      })
       .then((raw) => {
         if (!cancelled) {
           setSvgMarkup(DOMPurify.sanitize(raw, { USE_PROFILES: { svg: true } }));
         }
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load SVG");
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, [isSvg, url]);
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}
+      >
+        {error}
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", width: "100%" }}>

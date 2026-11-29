@@ -141,10 +141,7 @@ export function DriveWorkspace({
     return null;
   }, [focusedId, items, selectedItems]);
 
-  const storageUsedBytes = useMemo(
-    () => items.reduce((sum, item) => sum + (item.isFolder ? 0 : item.sizeBytes), 0),
-    [items]
-  );
+  const [storageUsedBytes, setStorageUsedBytes] = useState<number>(0);
 
   const fetchItems = useCallback(
     async (offset = 0, append = false) => {
@@ -173,6 +170,9 @@ export function DriveWorkspace({
           });
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
           setTotal(res.total);
+          if (res.totalStorageUsedBytes !== undefined) {
+            setStorageUsedBytes(res.totalStorageUsedBytes);
+          }
         } else if (mode === "starred") {
           const res = await api.listStarred({
             sort: sortField,
@@ -182,6 +182,9 @@ export function DriveWorkspace({
           });
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
           setTotal(res.total);
+          if (res.totalStorageUsedBytes !== undefined) {
+            setStorageUsedBytes(res.totalStorageUsedBytes);
+          }
         } else if (mode === "trash") {
           const res = await api.listTrash({
             sort: sortField,
@@ -191,6 +194,9 @@ export function DriveWorkspace({
           });
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
           setTotal(res.total);
+          if (res.totalStorageUsedBytes !== undefined) {
+            setStorageUsedBytes(res.totalStorageUsedBytes);
+          }
         } else {
           const res = await api.listFolderChildren(currentFolderId, {
             sort: sortField,
@@ -201,6 +207,9 @@ export function DriveWorkspace({
           setBreadcrumbs(res.breadcrumbs);
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
           setTotal(res.total);
+          if (res.totalStorageUsedBytes !== undefined) {
+            setStorageUsedBytes(res.totalStorageUsedBytes);
+          }
         }
       } catch (err) {
         pushToast(

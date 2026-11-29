@@ -24,7 +24,7 @@ import type {
 import { formatBytes, formatDateTime } from "../utils/format";
 import { Footer } from "../components/layout/Footer";
 
-type AdminTab = "overview" | "access" | "admins" | "storage" | "system" | "logs";
+type AdminTab = "overview" | "access" | "admins" | "storage" | "system" | "security" | "logs";
 
 export function AdminDashboardPage() {
   const { api, adminRole, isAdminVerified, clearAdminSession } = useAuth();
@@ -54,6 +54,9 @@ export function AdminDashboardPage() {
   const [refreshTokenInput, setRefreshTokenInput] = useState("");
   const [systemCfg, setSystemCfg] = useState<SystemConfigView | null>(null);
   const [originsDraft, setOriginsDraft] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [saving, setSaving] = useState(false);
 
   const loadOverviewAndLogs = useCallback(async () => {
@@ -134,6 +137,7 @@ export function AdminDashboardPage() {
     { id: "admins", label: "Admins & Passwords", superOnly: true },
     { id: "storage", label: "Storage Provider", superOnly: true },
     { id: "system", label: "System Settings", superOnly: true },
+    { id: "security", label: "My Security" },
     { id: "logs", label: "Audit Logs" },
   ];
 
@@ -775,6 +779,24 @@ export function AdminDashboardPage() {
                   />
                 </label>
 
+                <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                  <span>Upload Chunk Size (MB)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    className="field-input"
+                    value={Math.max(1, Math.round(systemCfg.uploadChunkBytes / (1024 * 1024)))}
+                    onChange={(e) => {
+                      const mb = Math.max(1, Math.min(64, Number(e.target.value) || 1));
+                      setSystemCfg({
+                        ...systemCfg,
+                        uploadChunkBytes: mb * 1024 * 1024,
+                      });
+                    }}
+                  />
+                </label>
+
                 <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, gridColumn: "1 / -1" }}>
                   <span>Allowed CORS Origins (comma or newline separated)</span>
                   <textarea
@@ -805,6 +827,94 @@ export function AdminDashboardPage() {
                   }}
                 >
                   Save System Settings
+                </button>
+              </div>
+            </section>
+          )}
+
+          {tab === "security" && (
+            <section
+              style={{
+                background: "var(--as-bg-surface)",
+                border: "1px solid var(--as-border)",
+                borderRadius: "var(--as-radius-md)",
+                padding: 20,
+                display: "flex",
+                flexDirection: "column",
+                gap: 14,
+                maxWidth: 520,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <KeyRound size={18} strokeWidth={1.5} style={{ color: "var(--as-primary)" }} />
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 500 }}>Change My Admin Password</h2>
+              </div>
+              <p style={{ margin: 0, fontSize: 12, color: "var(--as-text-muted)" }}>
+                Updates your personal PBKDF2 Admin Panel password. Minimum 10 characters.
+              </p>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span>Current password</span>
+                <input
+                  type="password"
+                  className="field-input"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                />
+              </label>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span>New password</span>
+                <input
+                  type="password"
+                  className="field-input"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                />
+              </label>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span>Confirm new password</span>
+                <input
+                  type="password"
+                  className="field-input"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                />
+              </label>
+
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={saving}
+                  onClick={async () => {
+                    if (!currentPassword || newPassword.length < 10) {
+                      pushToast("New password must be at least 10 characters", "error");
+                      return;
+                    }
+                    if (newPassword !== confirmPassword) {
+                      pushToast("New passwords do not match", "error");
+                      return;
+                    }
+                    setSaving(true);
+                    try {
+                      await api.changeOwnAdminPassword(currentPassword, newPassword);
+                      setCurrentPassword("");
+                      setNewPassword("");
+                      setConfirmPassword("");
+                      pushToast("Admin password updated", "success");
+                    } catch (err) {
+                      pushToast(
+                        err instanceof Error ? err.message : "Failed to update password",
+                        "error"
+                      );
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  Update Password
                 </button>
               </div>
             </section>

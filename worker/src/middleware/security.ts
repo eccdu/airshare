@@ -30,6 +30,25 @@ export function jsonResponse(
   });
 }
 
+export class BadRequestError extends Error {
+  constructor(message = "Invalid request parameter") {
+    super(message);
+    this.name = "BadRequestError";
+  }
+}
+
+/**
+ * Decodes a percent-encoded URL path segment safely, throwing BadRequestError (HTTP 400)
+ * rather than letting malformed `%` sequences surface as HTTP 500 URIError.
+ */
+export function safeDecodeParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new BadRequestError("Malformed URL-encoded parameter");
+  }
+}
+
 export function errorResponse(
   status: number,
   message: string,

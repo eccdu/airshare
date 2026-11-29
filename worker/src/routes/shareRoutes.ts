@@ -1,7 +1,12 @@
 import { randomToken } from "../auth/crypto";
 import { canMutateItem } from "../auth/rbac";
 import { resolveVerifiedItem } from "../drive/resolveItem";
-import { errorResponse, jsonResponse, verifyOriginAndCsrf } from "../middleware/security";
+import {
+  errorResponse,
+  jsonResponse,
+  safeDecodeParam,
+  verifyOriginAndCsrf,
+} from "../middleware/security";
 import type { AuthedRouteDeps } from "./driveRoutes";
 
 export async function handleShareRoutes(
@@ -72,7 +77,7 @@ export async function handleShareRoutes(
     const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
-    const driveId = decodeURIComponent(revokeMatch[1]!);
+    const driveId = safeDecodeParam(revokeMatch[1]!);
     const item = await resolveVerifiedItem(
       driveId,
       deps.rootGuard,

@@ -5,9 +5,11 @@ import { InMemoryRateLimiter } from "./middleware/rateLimiter";
 import {
   applyCorsAndSecurityHeaders,
   authenticateRequest,
+  BadRequestError,
   errorResponse,
   getClientMeta,
   jsonResponse,
+  safeDecodeParam,
 } from "./middleware/security";
 import { CacheStore } from "./repositories/cacheStore";
 import { D1Repo } from "./repositories/d1Repo";
@@ -117,7 +119,7 @@ export function createApp(overrides: AppOverrides = {}) {
         const streamTargetId = path.match(/^\/api\/files\/([^/]+)\/(?:stream|thumbnail)$/)?.[1];
         const auth = await authenticateRequest(request, env, kvStore, {
           allowStreamTicket: Boolean(streamTargetId),
-          targetIdForStream: streamTargetId ? decodeURIComponent(streamTargetId) : undefined,
+          targetIdForStream: streamTargetId ? safeDecodeParam(streamTargetId) : undefined,
         });
 
         if (!auth) {
@@ -177,6 +179,9 @@ export function createApp(overrides: AppOverrides = {}) {
 
         return wrap(errorResponse(404, "Endpoint not found"));
       } catch (err) {
+        if (err instanceof BadRequestError) {
+          return wrap(errorResponse(400, err.message));
+        }
         if (err instanceof RootBoundaryError) {
           return wrap(errorResponse(err.status, err.message));
         }

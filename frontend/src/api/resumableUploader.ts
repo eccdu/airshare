@@ -99,6 +99,11 @@ function parseDriveRangeOffset(rangeHeader: string | null): number {
   return match ? Number(match[1]) + 1 : 0;
 }
 
+export interface ResumableUploadResult {
+  driveId: string;
+  mode: "create" | "overwrite";
+}
+
 export async function uploadFileResumable(params: {
   file: File;
   parentId: string;
@@ -107,7 +112,7 @@ export async function uploadFileResumable(params: {
   storage?: UploadPersistenceAdapter;
   signal?: AbortSignal;
   onProgress?: (uploadedBytes: number, totalBytes: number) => void;
-}): Promise<string> {
+}): Promise<ResumableUploadResult> {
   const fetchFn = params.fetchFn ?? fetch.bind(globalThis);
   const storage = params.storage ?? indexedDbUploadStorage;
   const fingerprint = `${params.file.name}:${params.file.size}:${params.file.lastModified}:${params.parentId}`;
@@ -126,7 +131,7 @@ export async function uploadFileResumable(params: {
         const done = (await probeRes.json()) as { id: string };
         await storage.remove(fingerprint);
         params.onProgress?.(params.file.size, params.file.size);
-        return done.id;
+        return { driveId: done.id, mode: state.mode };
       }
       if (probeRes.status === 308) {
         offset = parseDriveRangeOffset(probeRes.headers.get("Range"));
@@ -170,7 +175,7 @@ export async function uploadFileResumable(params: {
     const created = (await emptyRes.json()) as { id: string };
     await storage.remove(fingerprint);
     params.onProgress?.(0, 0);
-    return created.id;
+    return { driveId: created.id, mode: state.mode };
   }
 
   params.onProgress?.(offset, params.file.size);
@@ -205,7 +210,7 @@ export async function uploadFileResumable(params: {
           const done = (await res.json()) as { id: string };
           await storage.remove(fingerprint);
           params.onProgress?.(params.file.size, params.file.size);
-          return done.id;
+          return { driveId: done.id, mode: state.mode };
         }
 
         if (res.status === 308) {

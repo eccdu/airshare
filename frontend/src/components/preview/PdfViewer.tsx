@@ -1,6 +1,6 @@
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Search, ZoomIn, ZoomOut } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -14,10 +14,13 @@ export function PdfViewer({ url }: { url: string }) {
   const [numPages, setNumPages] = useState(0);
   const [scale, setScale] = useState(1.25);
   const [error, setError] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState("");
+  const [searchStatus, setSearchStatus] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setError(null);
+    setSearchStatus(null);
     const task = pdfjsLib.getDocument({ url });
     task.promise
       .then((doc) => {
@@ -67,9 +70,40 @@ export function PdfViewer({ url }: { url: string }) {
     };
   }, [pageNum, pdfDoc, scale]);
 
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const needle = searchText.trim().toLowerCase();
+    if (!pdfDoc || !needle) {
+      setSearchStatus(null);
+      return;
+    }
+    const matchedPages: number[] = [];
+    for (let p = 1; p <= pdfDoc.numPages; p++) {
+      const page = await pdfDoc.getPage(p);
+      const textContent = await page.getTextContent();
+      const combined = textContent.items
+        .map((item) => ("str" in item ? item.str : ""))
+        .join(" ")
+        .toLowerCase();
+      if (combined.includes(needle)) {
+        matchedPages.push(p);
+      }
+    }
+    if (matchedPages.length === 0) {
+      setSearchStatus("No matches");
+      return;
+    }
+    const nextMatch = matchedPages.find((p) => p > pageNum) ?? matchedPages[0]!;
+    setPageNum(nextMatch);
+    setSearchStatus(`${matchedPages.length} match${matchedPages.length > 1 ? "es" : ""}`);
+  };
+
   if (error) {
     return (
-      <div style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}>
+      <div
+        role="alert"
+        style={{ padding: 32, textAlign: "center", color: "var(--as-danger)" }}
+      >
         {error}
       </div>
     );
@@ -131,6 +165,36 @@ export function PdfViewer({ url }: { url: string }) {
         >
           <ZoomIn size={16} />
         </button>
+
+        <div style={{ width: 1, height: 20, background: "var(--as-border)" }} />
+
+        <form
+          onSubmit={(e) => void handleSearchSubmit(e)}
+          style={{ display: "flex", alignItems: "center", gap: 6 }}
+        >
+          <input
+            type="search"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Find in PDF..."
+            aria-label="Find text in PDF"
+            className="field-input"
+            style={{ width: 150, height: 30, fontSize: 12 }}
+          />
+          <button
+            type="submit"
+            className="icon-btn"
+            aria-label="Find next in PDF"
+            style={{ width: 30, height: 30 }}
+          >
+            <Search size={14} />
+          </button>
+          {searchStatus && (
+            <span className="tabular-nums" style={{ fontSize: 11, color: "var(--as-text-muted)" }}>
+              {searchStatus}
+            </span>
+          )}
+        </form>
       </div>
 
       <div
