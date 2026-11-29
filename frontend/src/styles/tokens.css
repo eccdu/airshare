@@ -1,0 +1,84 @@
+:root {
+  /* Brand Palette: #005A7E primary, #000000 / #FFFFFF secondary */
+  --as-primary: #005a7e;
+  --as-primary-hover: #004966;
+  --as-primary-active: #003a52;
+  --as-on-primary: #ffffff;
+  --as-primary-soft: #e3f1f6;
+  --as-primary-soft-ink: #003b54;
+  --as-primary-ring: rgba(0, 90, 126, 0.32);
+
+  /* Light Mode Neutrals (Material 3 Calm Surfaces) */
+  --as-bg-app: #f6f8fa;
+  --as-bg-surface: #ffffff;
+  --as-bg-rail: #f1f5f7;
+  --as-bg-raised: #e9eff2;
+  --as-bg-hover: rgba(0, 0, 0, 0.045);
+  --as-bg-selected: #dff0f6;
+
+  --as-text-primary: #0f1419;
+  --as-text-secondary: #475467;
+  --as-text-muted: #667085;
+
+  --as-border: rgba(0, 0, 0, 0.09);
+  --as-border-strong: rgba(0, 0, 0, 0.16);
+
+  /* Semantic Accents */
+  --as-success: #16794c;
+  --as-success-soft: #e8f5ee;
+  --as-warning: #9a5b13;
+  --as-warning-soft: #fef3e2;
+  --as-danger: #b42318;
+  --as-danger-soft: #feeceb;
+
+  /* Elevation */
+  --as-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --as-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.09);
+  --as-shadow-lg: 0 16px 36px rgba(0, 0, 0, 0.14);
+
+  /* Radii & Motion */
+  --as-radius-sm: 6px;
+  --as-radius-md: 10px;
+  --as-radius-lg: 14px;
+  --as-radius-pill: 999px;
+  --as-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Layout Dimensions */
+  --as-sidebar-width: 248px;
+  --as-topbar-height: 60px;
+}
+
+[data-theme="dark"] {
+  --as-primary: #005a7e;
+  --as-primary-hover: #0a6e96;
+  --as-primary-active: #004763;
+  --as-on-primary: #ffffff;
+  --as-primary-soft: rgba(0, 90, 126, 0.28);
+  --as-primary-soft-ink: #9bd7ee;
+  --as-primary-ring: rgba(77, 180, 216, 0.4);
+
+  --as-bg-app: #0c1015;
+  --as-bg-surface: #131920;
+  --as-bg-rail: #10151c;
+  --as-bg-raised: #1b222c;
+  --as-bg-hover: rgba(255, 255, 255, 0.06);
+  --as-bg-selected: rgba(0, 90, 126, 0.34);
+
+  --as-text-primary: #ffffff;
+  --as-text-secondary: #c0c8d4;
+  --as-text-muted: #8b95a5;
+
+  --as-border: rgba(255, 255, 255, 0.09);
+  --as-border-strong: rgba(255, 255, 255, 0.18);
+
+  --as-success: #4cc38a;
+  --as-success-soft: rgba(76, 195, 138, 0.14);
+  --as-warning: #f0b44c;
+  --as-warning-soft: rgba(240, 180, 76, 0.14);
+  --as-danger: #f97066;
+  --as-danger-soft: rgba(249, 112, 102, 0.14);
+
+  --as-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --as-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --as-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.6);
+}

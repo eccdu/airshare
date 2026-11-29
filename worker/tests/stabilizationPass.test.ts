@@ -1,0 +1,246 @@
+import { describe, expect, it } from "vitest";
+import { signJwt } from "../src/auth/crypto";
+import { createApp } from "../src/index";
+import { D1Repo } from "../src/repositories/d1Repo";
+import { KvStore } from "../src/repositories/kvStore";
+import type { StorageProvider } from "../src/storage-provider/types";
+import type { IndexedItem } from "../src/types/domain";
+import type { Env } from "../src/types/env";
+import { createMockCache, createMockD1, createMockKv } from "./helpers/mockCloudflare";
+
+const ROOT_ID = "1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v";
+
+function createTestEnv(kv: KVNamespace, db: D1Database): Env {
+  return {
+    AIRSHARE_KV: kv,
+    AIRSHARE_DB: db,
+    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    FRONTEND_URL: "https://eccdu.github.io/airshare",
+    ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
+    DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",
+    DEFAULT_ROOT_FOLDER_NAME: "AirShare",
+    DEFAULT_ROOT_FOLDER_ID: ROOT_ID,
+    SUPER_ADMIN_EMAIL: "inboxashikulislam@gmail.com",
+    JWT_SECRET: "stab-jwt-secret-0123456789abcdef",
+    CONFIG_ENCRYPTION_KEY: "stab-enc-secret-0123456789abcdef",
+    GOOGLE_LOGIN_CLIENT_ID: "login-client",
+    GOOGLE_LOGIN_CLIENT_SECRET: "login-secret",
+    BOOTSTRAP_SUPER_ADMIN_PASSWORD: "SuperPassword!2026",
+  };
+}
+
+async function authHeadersFor(
+  kvStore: KvStore,
+  env: Env,
+  email: string,
+  role: "user" | "admin" | "super_admin"
+) {
+  const { session } = await kvStore.createSession({
+    email,
+    name: email.split("@")[0]!,
+    avatarUrl: "",
+    role,
+    rememberMe: true,
+    userAgent: "vitest",
+    sessionDays: 90,
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await signJwt(
+    {
+      sub: email,
+      name: email.split("@")[0]!,
+      avatarUrl: "",
+      role,
+      sid: session.sid,
+      scope: "session",
+      iat: now,
+      exp: now + 900,
+    },
+    env.JWT_SECRET
+  );
+  return {
+    Authorization: `Bearer ${jwt}`,
+    "X-CSRF-Token": session.csrfSecret,
+    Origin: "https://eccdu.github.io",
+    "Content-Type": "application/json",
+  };
+}
+
+function makeIndexed(overrides: Partial<IndexedItem> & { driveId: string; name: string; parentId: string }): IndexedItem {
+  const now = Date.now();
+  return {
+    extension: overrides.isFolder ? "" : "pdf",
+    mimeType: overrides.isFolder ? "application/vnd.google-apps.folder" : "application/pdf",
+    isFolder: false,
+    driveSpaceId: null,
+    sizeBytes: overrides.isFolder ? 0 : 1024,
+    md5Checksum: null,
+    createdTime: now,
+    modifiedTime: now,
+    uploadedBy: "alice@econ.du.ac.bd",
+    isTrashed: false,
+    trashedBy: null,
+    trashedAt: null,
+    webViewLink: null,
+    webContentLink: null,
+    thumbnailLink: null,
+    hasThumbnail: false,
+    syncedAt: now,
+    ...overrides,
+  };
+}
+
+describe("Stabilization pass backend guarantees", () => {
+  it("returns HTTP 400 (not 500) on malformed percent-encoded URL parameters", async () => {
+    const kv = createMockKv();
+    const { db } = createMockD1();
+    const env = createTestEnv(kv, db);
+    const kvStore = new KvStore(env);
+    const headers = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
+
+    const app = createApp({
+      createProvider: () => ({} as StorageProvider),
+      cache: createMockCache(),
+    });
+
+    const badFolder = await app.fetch(
+      new Request("https://api.eccdu.com/api/folders/%E0%A4%A/children", { headers }),
+      env
+    );
+    expect(badFolder.status).toBe(400);
+
+    const badFile = await app.fetch(
+      new Request("https://api.eccdu.com/api/files/%ZZ", { headers }),
+      env
+    );
+    expect(badFile.status).toBe(400);
+  });
+
+  it("rejects negative, NaN, and non-integer sizeBytes with HTTP 400 in POST /api/uploads/session", async () => {
+    const kv = createMockKv();
+    const { db } = createMockD1();
+    const env = createTestEnv(kv, db);
+    const kvStore = new KvStore(env);
+    const headers = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
+
+    const fakeProvider = {
+      getItem: async (id: string) =>
+        id === ROOT_ID
+          ? {
+              id: ROOT_ID,
+              name: "AirShare",
+              mimeType: "application/vnd.google-apps.folder",
+              parents: ["MY_DRIVE"],
+              driveId: null,
+              sizeBytes: 0,
+              md5Checksum: null,
+              createdTime: Date.now(),
+              modifiedTime: Date.now(),
+              trashed: false,
+              webViewLink: null,
+              webContentLink: null,
+              thumbnailLink: null,
+              hasThumbnail: false,
+              appProperties: {},
+            }
+          : null,
+    } as unknown as StorageProvider;
+
+    const app = createApp({
+      createProvider: () => fakeProvider,
+      cache: createMockCache(),
+    });
+
+    for (const invalidSize of [-1, -500, "not-a-number", 12.5, null]) {
+      const res = await app.fetch(
+        new Request("https://api.eccdu.com/api/uploads/session", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            parentId: ROOT_ID,
+            name: "test.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: invalidSize,
+          }),
+        }),
+        env
+      );
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("returns actual total Drive storage used across AirShare even inside an empty subfolder", async () => {
+    const kv = createMockKv();
+    const { db } = createMockD1();
+    const env = createTestEnv(kv, db);
+    const kvStore = new KvStore(env);
+    const d1 = new D1Repo(db);
+    await kv.put("drive:sync_token", "sync-1");
+
+    await d1.upsertItems([
+      makeIndexed({ driveId: "empty_sub", name: "EmptySub", parentId: ROOT_ID, isFolder: true }),
+      makeIndexed({ driveId: "big_file", name: "Archive.zip", parentId: ROOT_ID, sizeBytes: 5_000_000 }),
+      makeIndexed({ driveId: "trashed_file", name: "Old.zip", parentId: ROOT_ID, sizeBytes: 2_500_000, isTrashed: true, trashedBy: "alice@econ.du.ac.bd", trashedAt: 1000 }),
+    ]);
+
+    const fakeProvider = {
+      getItem: async (id: string) => ({
+        id,
+        name: id === ROOT_ID ? "AirShare" : "EmptySub",
+        mimeType: "application/vnd.google-apps.folder",
+        parents: id === ROOT_ID ? ["MY_DRIVE"] : [ROOT_ID],
+        driveId: null,
+        sizeBytes: 0,
+        md5Checksum: null,
+        createdTime: Date.now(),
+        modifiedTime: Date.now(),
+        trashed: false,
+        webViewLink: null,
+        webContentLink: null,
+        thumbnailLink: null,
+        hasThumbnail: false,
+        appProperties: {},
+      }),
+      listChanges: async () => ({ changes: [], newStartPageToken: "sync-1" }),
+    } as unknown as StorageProvider;
+
+    const app = createApp({ createProvider: () => fakeProvider, cache: createMockCache() });
+    const headers = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
+
+    const res = await app.fetch(
+      new Request("https://api.eccdu.com/api/folders/empty_sub/children", { headers }),
+      env
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { items: unknown[]; totalStorageUsedBytes: number };
+    expect(json.items).toHaveLength(0);
+    expect(json.totalStorageUsedBytes).toBe(7_500_000);
+  });
+
+  it("searches deep folder subtrees (>120 nested folders) without hitting D1 SQL parameter limits", async () => {
+    const { db } = createMockD1();
+    const d1 = new D1Repo(db);
+    const batch: IndexedItem[] = [];
+
+    let parent = ROOT_ID;
+    for (let i = 1; i <= 120; i++) {
+      const id = `deep_dir_${i}`;
+      batch.push(makeIndexed({ driveId: id, name: `Level ${i}`, parentId: parent, isFolder: true }));
+      parent = id;
+    }
+    batch.push(makeIndexed({ driveId: "deep_target", name: "Needle.pdf", parentId: parent, sizeBytes: 512 }));
+    await d1.upsertItems(batch);
+
+    const res = await d1.searchItems({
+      query: "Needle",
+      folderId: "deep_dir_1",
+      rootFolderId: ROOT_ID,
+      userEmail: "alice@econ.du.ac.bd",
+      sortField: "name",
+      sortOrder: "asc",
+      limit: 20,
+      offset: 0,
+    });
+    expect(res.items.map((i) => i.driveId)).toEqual(["deep_target"]);
+  });
+});

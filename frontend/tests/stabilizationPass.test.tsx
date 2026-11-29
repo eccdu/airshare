@@ -1,0 +1,354 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "../src/api/client";
+import * as uploaderMod from "../src/api/resumableUploader";
+import { MoveModal } from "../src/components/drive/MoveModal";
+import { ItemList } from "../src/components/drive/ItemList";
+import { MobileDrawer } from "../src/components/layout/MobileDrawer";
+import { ImageSvgViewer } from "../src/components/preview/ImageSvgViewer";
+import { TextCodeViewer } from "../src/components/preview/TextCodeViewer";
+import { ZipViewer } from "../src/components/preview/ZipViewer";
+import { AuthProvider } from "../src/context/AuthContext";
+import { ThemeProvider } from "../src/context/ThemeContext";
+import { ToastProvider } from "../src/context/ToastContext";
+import { TransferProvider, useTransfer } from "../src/context/TransferContext";
+import { AdminDashboardPage } from "../src/pages/AdminDashboardPage";
+import type { DriveItem } from "../src/types/api";
+
+describe("Stabilization pass frontend guarantees", () => {
+  it("shows an error state instead of rendering JSON errors in TextCodeViewer, ZipViewer, and ImageSvgViewer", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        new Response(JSON.stringify({ error: "Access denied" }), { status: 403 })
+      );
+
+    render(
+      <ThemeProvider>
+        <ToastProvider>
+          <TextCodeViewer url="https://api.eccdu.com/api/files/f1/stream" isMarkdown={false} />
+          <ZipViewer url="https://api.eccdu.com/api/files/f2/stream" />
+          <ImageSvgViewer url="https://api.eccdu.com/api/files/f3/stream" name="diagram.svg" isSvg={true} />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText(/Access denied/).length).toBeGreaterThanOrEqual(3);
+    fetchSpy.mockRestore();
+  });
+
+  it("cancels mobile long-press context menu when user scrolls (onTouchMove)", async () => {
+    vi.useFakeTimers();
+    try {
+      const onContext = vi.fn();
+      const item: DriveItem = {
+        driveId: "f1",
+        name: "Notes.pdf",
+        extension: "pdf",
+        mimeType: "application/pdf",
+        isFolder: false,
+        parentId: "root",
+        driveSpaceId: null,
+        sizeBytes: 100,
+        md5Checksum: null,
+        createdTime: Date.now(),
+        modifiedTime: Date.now(),
+        uploadedBy: "alice@econ.du.ac.bd",
+        isTrashed: false,
+        trashedBy: null,
+        trashedAt: null,
+        webViewLink: null,
+        webContentLink: null,
+        thumbnailLink: null,
+        hasThumbnail: false,
+        syncedAt: Date.now(),
+        starred: false,
+        publicShareLink: null,
+      };
+
+      const scrollEl = document.createElement("div");
+      Object.defineProperty(scrollEl, "clientHeight", { value: 600, configurable: true });
+      const scrollRef = { current: scrollEl };
+      render(
+        <ItemList
+          items={[item]}
+          selectedIds={new Set()}
+          focusedId={null}
+          scrollElementRef={scrollRef}
+          onItemClick={vi.fn()}
+          onItemDoubleClick={vi.fn()}
+          onItemContextMenu={onContext}
+          onToggleStar={vi.fn()}
+          onDropMove={vi.fn()}
+        />
+      );
+
+      const row = screen.getByRole("row");
+      fireEvent.touchStart(row, { touches: [{ clientX: 50, clientY: 50 }] });
+      fireEvent.touchMove(row, { touches: [{ clientX: 50, clientY: 90 }] });
+      vi.advanceTimersByTime(600);
+
+      expect(onContext).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets MoveModal browseFolderId back to root when reopened", async () => {
+    const listMock = vi.fn().mockImplementation(async (folderId: string) => ({
+      folderId,
+      rootFolderId: "root",
+      breadcrumbs:
+        folderId === "root"
+          ? [{ id: "root", name: "AirShare" }]
+          : [
+              { id: "root", name: "AirShare" },
+              { id: "sub_1", name: "Subfolder" },
+            ],
+      items: [
+        {
+          driveId: "sub_1",
+          name: "Subfolder",
+          extension: "",
+          mimeType: "application/vnd.google-apps.folder",
+          isFolder: true,
+          parentId: "root",
+          driveSpaceId: null,
+          sizeBytes: 0,
+          md5Checksum: null,
+          createdTime: 1,
+          modifiedTime: 1,
+          uploadedBy: "a@eccdu.com",
+          isTrashed: false,
+          trashedBy: null,
+          trashedAt: null,
+          webViewLink: null,
+          webContentLink: null,
+          thumbnailLink: null,
+          hasThumbnail: false,
+          syncedAt: 1,
+          starred: false,
+          publicShareLink: null,
+        },
+      ],
+      total: 1,
+      limit: 200,
+      offset: 0,
+      totalStorageUsedBytes: 0,
+    }));
+
+    const AuthCtxMod = await import("../src/context/AuthContext");
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      api: { listFolderChildren: listMock },
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    const { rerender } = render(
+      <MoveModal items={[]} open={true} onClose={vi.fn()} onMove={vi.fn()} />
+    );
+
+    const subfolderBtn = await screen.findByRole("button", { name: "Subfolder" });
+    fireEvent.click(subfolderBtn);
+    await waitFor(() => expect(listMock).toHaveBeenCalledWith("sub_1", expect.anything()));
+
+    rerender(<MoveModal items={[]} open={false} onClose={vi.fn()} onMove={vi.fn()} />);
+    rerender(<MoveModal items={[]} open={true} onClose={vi.fn()} onMove={vi.fn()} />);
+
+    await waitFor(() => {
+      const lastCall = listMock.mock.calls[listMock.mock.calls.length - 1];
+      expect(lastCall?.[0]).toBe("root");
+    });
+  });
+
+  it("exposes uploadChunkBytes in System Settings and self-service password change in Admin Dashboard", async () => {
+    const changeOwnPassword = vi.fn().mockResolvedValue(undefined);
+    const updateSystem = vi.fn().mockResolvedValue({
+      apiPublicUrl: "https://api.eccdu.com",
+      allowedOrigins: ["https://eccdu.github.io"],
+      sessionDays: 90,
+      trashRetentionDays: 30,
+      uploadChunkBytes: 16 * 1024 * 1024,
+      rateLimitPerMin: 180,
+    });
+
+    const AuthCtxMod = await import("../src/context/AuthContext");
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      api: {
+        getAdminStats: vi.fn().mockResolvedValue({
+          totalUsers: 1,
+          totalAdmins: 1,
+          storageUsedBytes: 0,
+          totalFiles: 0,
+          totalFolders: 0,
+          uploadsToday: 0,
+          downloadsToday: 0,
+          mostActiveUsers: [],
+        }),
+        getAdminAuditLogs: vi.fn().mockResolvedValue({ logs: [], total: 0 }),
+        getAdminAccess: vi.fn().mockResolvedValue({
+          domainWhitelist: ["@econ.du.ac.bd"],
+          userWhitelist: [],
+          domainBlocklist: [],
+          userBlocklist: [],
+        }),
+        listAdmins: vi.fn().mockResolvedValue([]),
+        getAdminStorageConfig: vi.fn().mockResolvedValue({
+          provider: "google_drive",
+          accountEmail: "mail.airshare@gmail.com",
+          clientId: "",
+          hasClientSecret: true,
+          hasRefreshToken: true,
+          rootFolderId: "root",
+          allowedRootFolderName: "AirShare",
+          driveId: null,
+        }),
+        getAdminSystemConfig: vi.fn().mockResolvedValue({
+          apiPublicUrl: "https://api.eccdu.com",
+          allowedOrigins: ["https://eccdu.github.io"],
+          sessionDays: 90,
+          trashRetentionDays: 30,
+          uploadChunkBytes: 8 * 1024 * 1024,
+          rateLimitPerMin: 180,
+        }),
+        updateAdminSystemConfig: updateSystem,
+        changeOwnAdminPassword: changeOwnPassword,
+      },
+      adminRole: "super_admin",
+      isAdminVerified: true,
+      clearAdminSession: vi.fn(),
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    render(
+      <ThemeProvider>
+        <ToastProvider>
+          <MemoryRouter>
+            <AdminDashboardPage />
+          </MemoryRouter>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const sysTab = await screen.findByRole("button", { name: "System Settings" });
+    fireEvent.click(sysTab);
+    expect(await screen.findByLabelText(/Upload Chunk Size/i)).toBeInTheDocument();
+
+    const secTab = await screen.findByRole("button", { name: "My Security" });
+    fireEvent.click(secTab);
+    expect(await screen.findByLabelText(/Current password/i)).toBeInTheDocument();
+  });
+
+  it("provides a mobile view-mode switcher inside MobileDrawer", async () => {
+    const onViewModeChange = vi.fn();
+    const onClose = vi.fn();
+    const AuthCtxMod = await import("../src/context/AuthContext");
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      api: {},
+      user: { email: "alice@econ.du.ac.bd", name: "Alice", avatarUrl: "", role: "user" },
+      logout: vi.fn(),
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    render(
+      <MemoryRouter>
+        <MobileDrawer
+          open={true}
+          onClose={onClose}
+          onNewFolder={vi.fn()}
+          onUploadFiles={vi.fn()}
+          onUploadFolder={vi.fn()}
+          storageUsedBytes={1024}
+          viewMode="grid"
+          onViewModeChange={onViewModeChange}
+        />
+      </MemoryRouter>
+    );
+
+    const listBtn = screen.getByRole("button", { name: "List view" });
+    fireEvent.click(listBtn);
+    expect(onViewModeChange).toHaveBeenCalledWith("list");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("removes skipped duplicate uploads cleanly and preserves overwrite mode in TransferProvider", async () => {
+    const completeUpload = vi.fn().mockResolvedValue({});
+    const createUploadSession = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(409, "Conflict", {
+          conflict: true,
+          canOverwrite: true,
+          existingFile: { driveId: "old_1", name: "dup.txt" },
+        })
+      );
+
+    const AuthCtxMod = await import("../src/context/AuthContext");
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      api: { createUploadSession, completeUpload },
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    const uploadSpy = vi
+      .spyOn(uploaderMod, "uploadFileResumable")
+      .mockImplementationOnce(async ({ requestSession }) => {
+        await requestSession();
+        return { driveId: "should_not_run", mode: "create" };
+      })
+      .mockResolvedValueOnce({ driveId: "resumed_overwritten_1", mode: "overwrite" });
+
+    function Harness() {
+      const { tasks, conflictPrompt, enqueueUploads } = useTransfer();
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() =>
+              enqueueUploads(
+                [
+                  { file: new File(["a"], "dup.txt"), relativePath: "dup.txt" },
+                  { file: new File(["b"], "report.txt"), relativePath: "report.txt" },
+                ],
+                "root"
+              )
+            }
+          >
+            Start
+          </button>
+          {conflictPrompt && (
+            <button
+              type="button"
+              onClick={() => conflictPrompt.resolve({ policy: "skip", applyAll: false })}
+            >
+              ConfirmSkip
+            </button>
+          )}
+          <div data-testid="task-count">{tasks.length}</div>
+          <div data-testid="statuses">{tasks.map((t) => `${t.file.name}:${t.status}`).join(",")}</div>
+        </div>
+      );
+    }
+
+    render(
+      <ToastProvider>
+        <TransferProvider>
+          <Harness />
+        </TransferProvider>
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    const skipBtn = await screen.findByRole("button", { name: "ConfirmSkip" });
+    fireEvent.click(skipBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("statuses")).toHaveTextContent("report.txt:completed");
+    });
+    expect(screen.getByTestId("task-count")).toHaveTextContent("1");
+    expect(completeUpload).toHaveBeenCalledWith({
+      driveId: "resumed_overwritten_1",
+      parentId: "root",
+      mode: "overwrite",
+    });
+
+    uploadSpy.mockRestore();
+  });
+});

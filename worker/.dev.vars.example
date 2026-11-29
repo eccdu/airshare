@@ -1,0 +1,16 @@
+# Copy to .dev.vars for local wrangler dev, and set via `wrangler secret put` in production
+JWT_SECRET="replace-with-64-char-random-secret"
+CONFIG_ENCRYPTION_KEY="replace-with-64-char-random-secret"
+
+# End-user Google Login OAuth 2.0 client (openid email profile)
+GOOGLE_LOGIN_CLIENT_ID="your-login-oauth-client-id.apps.googleusercontent.com"
+GOOGLE_LOGIN_CLIENT_SECRET="your-login-oauth-client-secret"
+
+# Initial Google Drive Backend Storage OAuth credentials (configurable later in Super Admin Dashboard)
+DRIVE_CLIENT_ID="your-drive-storage-client-id.apps.googleusercontent.com"
+DRIVE_CLIENT_SECRET="your-drive-storage-client-secret"
+DRIVE_REFRESH_TOKEN="your-mail-airshare-gmail-refresh-token"
+DRIVE_ID=""
+
+# Initial password for Super Admin (inboxashikulislam@gmail.com) Admin Panel login
+BOOTSTRAP_SUPER_ADMIN_PASSWORD="replace-with-strong-super-admin-password"
