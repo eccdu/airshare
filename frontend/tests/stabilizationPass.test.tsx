@@ -423,6 +423,12 @@ describe("Stabilization pass frontend guarantees", () => {
     expect(screen.getByRole("button", { name: "Print PDF" })).toBeInTheDocument();
     expect(screen.getByRole("slider", { name: "Video progress" })).toBeInTheDocument();
 
+    const settingsBtn = screen.getByRole("button", { name: "Playback settings" });
+    fireEvent.click(settingsBtn);
+    const qualityMenuBtn = await screen.findByRole("menuitem", { name: "Open quality settings" });
+    fireEvent.click(qualityMenuBtn);
+    expect(await screen.findByRole("menuitemradio", { name: /Original/ })).toBeInTheDocument();
+
     const videoEl = container.querySelector("video");
     expect(videoEl).not.toBeNull();
     expect(videoEl?.getAttribute("crossOrigin")).toBeNull();

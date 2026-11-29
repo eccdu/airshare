@@ -393,7 +393,7 @@ describe("Stabilization pass backend guarantees", () => {
     const app = createApp({ createProvider: () => fakeProvider, cache: strictCache });
     const headers = await authHeadersFor(new KvStore(env), env, "alice@econ.du.ac.bd", "user");
 
-    // 1. Open-ended Range: bytes=0- is bounded to 4 MiB and cached without throwing 500
+    // 1. Large video passes Range header directly zero-copy without small chunk truncation
     const first = await app.fetch(
       new Request("https://airshare-api.example.workers.dev/api/files/vid_promo/stream", {
         headers: { ...headers, Range: "bytes=0-" },
@@ -401,18 +401,17 @@ describe("Stabilization pass backend guarantees", () => {
       env
     );
     expect(first.status).toBe(206);
-    expect(seenRanges[0]).toBe("bytes=0-4194303");
+    expect(seenRanges[0]).toBe("bytes=0-");
     expect(first.headers.get("Accept-Ranges")).toBe("bytes");
 
-    // Second hit returns cached 206 cleanly
-    const second = await app.fetch(
+    // 2. Out-of-bounds Range returns 416 Range Not Satisfiable
+    const oob = await app.fetch(
       new Request("https://airshare-api.example.workers.dev/api/files/vid_promo/stream", {
-        headers: { ...headers, Range: "bytes=0-" },
+        headers: { ...headers, Range: `bytes=${bigVideoSize}-` },
       }),
       env
     );
-    expect(second.status).toBe(206);
-    expect(second.headers.get("X-AirShare-Cache")).toBe("HIT");
+    expect(oob.status).toBe(416);
 
     // HEAD probe works without fetching Drive body
     const headRes = await app.fetch(

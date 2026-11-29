@@ -595,37 +595,33 @@ export async function handleDriveRoutes(
       return new Response(null, { status: 200, headers: headHeaders });
     }
 
-    const STREAM_CHUNK_BYTES = 4 * 1024 * 1024;
-    let effectiveRange = rangeHeader;
-    if (!isDownload && !exportSpec && item.sizeBytes > 0) {
-      const isMedia =
-        item.mimeType.startsWith("video/") || item.mimeType.startsWith("audio/");
-      if (rangeHeader) {
-        const match = rangeHeader.match(/^bytes=(\d+)-(\d*)$/i);
-        if (match) {
-          const start = Number(match[1]);
-          const rawEnd = match[2] ? Number(match[2]) : null;
-          if (start >= item.sizeBytes || (rawEnd !== null && rawEnd < start)) {
-            return new Response(null, {
-              status: 416,
-              headers: {
-                "Content-Range": `bytes */${item.sizeBytes}`,
-                "Accept-Ranges": "bytes",
-              },
-            });
-          }
-          const desiredEnd = rawEnd !== null ? Math.min(rawEnd, item.sizeBytes - 1) : item.sizeBytes - 1;
-          const boundedEnd = Math.min(desiredEnd, start + STREAM_CHUNK_BYTES - 1);
-          effectiveRange = `bytes=${start}-${boundedEnd}`;
+    const isMedia =
+      item.mimeType.startsWith("video/") || item.mimeType.startsWith("audio/");
+
+    if (!isDownload && !exportSpec && item.sizeBytes > 0 && rangeHeader) {
+      const match = rangeHeader.match(/^bytes=(\d+)-(\d*)$/i);
+      if (match) {
+        const start = Number(match[1]);
+        const rawEnd = match[2] ? Number(match[2]) : null;
+        if (start >= item.sizeBytes || (rawEnd !== null && rawEnd < start)) {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              "Content-Range": `bytes */${item.sizeBytes}`,
+              "Accept-Ranges": "bytes",
+            },
+          });
         }
-      } else if (isMedia && item.sizeBytes > STREAM_CHUNK_BYTES) {
-        effectiveRange = `bytes=0-${STREAM_CHUNK_BYTES - 1}`;
       }
     }
 
-    const cacheVersion = await deps.kvStore.getCacheVersion();
+    const effectiveRange = rangeHeader;
+    const shouldCheckEdgeCache = !isMedia || (Boolean(rangeHeader) && item.sizeBytes <= 2 * 1024 * 1024);
+    const cacheVersion = shouldCheckEdgeCache ? await deps.kvStore.getCacheVersion() : "0";
     const cacheKey = `stream:${id}:${item.modifiedTime}:${exportSpec ? exportPref : effectiveRange || "full"}:${isDownload ? "dl" : "in"}`;
-    const cachedRes = await deps.cacheStore.getResponse(cacheKey, cacheVersion);
+    const cachedRes = shouldCheckEdgeCache
+      ? await deps.cacheStore.getResponse(cacheKey, cacheVersion)
+      : null;
 
     if (isDownload || !effectiveRange || effectiveRange.startsWith("bytes=0-")) {
       const recordPromises = [
@@ -673,10 +669,12 @@ export async function handleDriveRoutes(
     });
 
     const contentLength = Number(headers.get("Content-Length") || "0");
+    // Only tee/cache small payloads (<= 2 MiB) so large video streams pass through zero-copy without isolate backpressure
     if (
+      shouldCheckEdgeCache &&
       (upstream.status === 200 || upstream.status === 206) &&
       contentLength > 0 &&
-      contentLength <= 10 * 1024 * 1024
+      contentLength <= 2 * 1024 * 1024
     ) {
       const cacheWrite = deps.cacheStore.putResponse(
         cacheKey,
