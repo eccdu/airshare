@@ -83,7 +83,11 @@ export function createApp(overrides: AppOverrides = {}) {
         }
 
         // Rate limit check per IP (in-isolate to preserve KV 1k writes/day free-tier cap)
-        const rl = rateLimiter.check(ip, systemCfg.rateLimitPerMin);
+        const isLiveSyncPath = path === "/api/sync/live";
+        const effectiveRateLimit = isLiveSyncPath
+          ? Math.max(systemCfg.rateLimitPerMin, 600)
+          : systemCfg.rateLimitPerMin;
+        const rl = rateLimiter.check(isLiveSyncPath ? `${ip}:live` : ip, effectiveRateLimit);
         if (!rl.allowed) {
           return wrap(
             jsonResponse(

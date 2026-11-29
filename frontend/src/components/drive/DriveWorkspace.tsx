@@ -142,11 +142,13 @@ export function DriveWorkspace({
   }, [focusedId, items, selectedItems]);
 
   const [storageUsedBytes, setStorageUsedBytes] = useState<number>(0);
+  const lastSyncVersionRef = useRef<string>("");
+  const liveSyncInFlightRef = useRef(false);
 
   const fetchItems = useCallback(
-    async (offset = 0, append = false) => {
+    async (offset = 0, append = false, silent = false) => {
       if (append) setLoadingMore(true);
-      else setLoading(true);
+      else if (!silent) setLoading(true);
 
       try {
         if (isSearchActive) {
@@ -207,17 +209,22 @@ export function DriveWorkspace({
           setBreadcrumbs(res.breadcrumbs);
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
           setTotal(res.total);
+          if (res.syncVersion) {
+            lastSyncVersionRef.current = res.syncVersion;
+          }
           if (res.totalStorageUsedBytes !== undefined) {
             setStorageUsedBytes(res.totalStorageUsedBytes);
           }
         }
       } catch (err) {
-        pushToast(
-          err instanceof Error ? err.message : "Failed to load folder contents",
-          "error"
-        );
+        if (!silent) {
+          pushToast(
+            err instanceof Error ? err.message : "Failed to load folder contents",
+            "error"
+          );
+        }
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
         setLoadingMore(false);
       }
     },
@@ -245,10 +252,85 @@ export function DriveWorkspace({
     return () => window.clearTimeout(timer);
   }, [fetchItems, isSearchActive]);
 
+  // Real-time Google Drive sync:
+  // - Checks Google Drive delta changes every 3s while tab is visible (0 KV/D1 writes when idle)
+  // - Fires immediately when returning to the AirShare tab (window focus / visibilitychange)
+  // - Silently reconciles items in-place with zero loading flash and notifies sibling tabs
+  useEffect(() => {
+    if (typeof api.checkLiveSync !== "function") return;
+    let cancelled = false;
+    let channel: BroadcastChannel | null = null;
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel("airshare_live_sync");
+        channel.onmessage = (event) => {
+          const nextVer = typeof event.data?.version === "string" ? event.data.version : "";
+          if (nextVer && nextVer !== lastSyncVersionRef.current) {
+            lastSyncVersionRef.current = nextVer;
+            void fetchItems(0, false, true);
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    const pollDriveChanges = async (force = false) => {
+      if (cancelled || liveSyncInFlightRef.current) return;
+      if (!force && typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      liveSyncInFlightRef.current = true;
+      try {
+        const res = await api.checkLiveSync(lastSyncVersionRef.current || undefined, force);
+        if (cancelled) return;
+        if (res.version) {
+          lastSyncVersionRef.current = res.version;
+        }
+        if (res.changed) {
+          await fetchItems(0, false, true);
+          channel?.postMessage({ version: res.version });
+        }
+      } catch {
+        // Silent retry on next live tick
+      } finally {
+        liveSyncInFlightRef.current = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollDriveChanges(false);
+    }, 3000);
+
+    const onFocus = () => {
+      void pollDriveChanges(true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void pollDriveChanges(true);
+      }
+    };
+
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      channel?.close();
+    };
+  }, [api, fetchItems]);
+
   const handleRefreshSync = useCallback(async () => {
     setSyncing(true);
     try {
-      await api.syncNow();
+      const res = await api.syncNow();
+      if (res.version) lastSyncVersionRef.current = res.version;
       await fetchItems(0, false);
       pushToast("Synchronized with Google Drive", "info");
     } catch (err) {

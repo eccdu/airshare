@@ -18,6 +18,7 @@ import { getGoogleExportMime } from "../storage-provider/googleDriveProvider";
 import type { StorageProvider } from "../storage-provider/types";
 import type { IndexedItem, SystemConfig } from "../types/domain";
 import type { Env } from "../types/env";
+import { dispatchGitHubTranscode } from "./transcodeRoutes";
 
 export interface AuthedRouteDeps {
   env: Env;
@@ -319,12 +320,82 @@ export async function handleDriveRoutes(
     }
   };
 
+  const queueAutoTranscodeForVideos = (videoIds: string[]) => {
+    if (
+      videoIds.length === 0 ||
+      !deps.env.GITHUB_TRANSCODE_TOKEN?.trim() ||
+      !deps.env.TRANSCODE_SECRET?.trim()
+    ) {
+      return;
+    }
+    const work = async () => {
+      for (const vid of videoIds.slice(0, 5)) {
+        const existingJob = await deps.d1.getTranscodeJob(vid);
+        if (existingJob && (existingJob.status === "queued" || existingJob.status === "processing")) {
+          continue;
+        }
+        const dispatch = await dispatchGitHubTranscode(deps.env, vid);
+        if (dispatch.dispatched) {
+          await deps.d1.upsertTranscodeJob({
+            sourceDriveId: vid,
+            sourceModifiedTime: Date.now(),
+            status: "queued",
+            sourceWidth: 0,
+            sourceHeight: 0,
+            durationSec: 0,
+            errorMessage: null,
+            requestedBy: "drive@sync",
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    };
+    if (deps.waitUntil) deps.waitUntil(work().catch(() => undefined));
+    else void work().catch(() => undefined);
+  };
+
+  // GET /api/sync/live -> low-latency real-time Drive change check (0 KV/D1 writes when unchanged)
+  if (path === "/api/sync/live" && request.method === "GET") {
+    await ensureInitialSync();
+    const since = url.searchParams.get("since") || "";
+    const force = url.searchParams.get("force") === "1";
+    const summary = await deps.syncEngine
+      .deltaSync({ minIntervalMs: force ? 0 : 2000 })
+      .catch(() => ({
+        upserted: 0,
+        removed: 0,
+        fullResync: false,
+        changed: false,
+        affectedParentIds: [] as string[],
+        newVideoIds: [] as string[],
+      }));
+    queueAutoTranscodeForVideos(summary.newVideoIds);
+    const version = await deps.kvStore.getCacheVersion();
+    const changed = Boolean(summary.changed || (since && since !== version));
+    return jsonResponse({
+      version,
+      changed,
+      upserted: summary.upserted,
+      removed: summary.removed,
+      affectedParentIds: summary.affectedParentIds,
+    });
+  }
+
   // GET /api/folders/:id/children
   const folderChildrenMatch = path.match(/^\/api\/folders\/([^/]+)\/children$/);
   if (folderChildrenMatch && request.method === "GET") {
     await ensureInitialSync();
     const rawId = safeDecodeParam(folderChildrenMatch[1]!);
     const folderId = rawId === "root" ? storageCfg.rootFolderId : rawId;
+
+    // Await coalesced live Drive deltaSync (at most once per 1.5s per isolate) BEFORE reading cache/D1
+    // so files or folders uploaded directly in Google Drive appear immediately on first load.
+    const liveDelta = await deps.syncEngine
+      .deltaSync({ minIntervalMs: 1500 })
+      .catch(() => null);
+    if (liveDelta) {
+      queueAutoTranscodeForVideos(liveDelta.newVideoIds);
+    }
 
     await deps.rootGuard.assertInsideRoot(folderId);
 
@@ -333,9 +404,13 @@ export async function handleDriveRoutes(
     const cacheVersion = await deps.kvStore.getCacheVersion();
     const cacheKey = `folder:${folderId}:${deps.auth.email}:${sortField}:${sortOrder}:${limit}:${offset}`;
 
-    const cached = await deps.cacheStore.getJson(cacheKey, cacheVersion);
+    const cached = await deps.cacheStore.getJson<Record<string, unknown>>(cacheKey, cacheVersion);
     if (cached) {
-      return jsonResponse(cached, 200, { "X-AirShare-Cache": "HIT" });
+      return jsonResponse(
+        { ...cached, syncVersion: cacheVersion },
+        200,
+        { "X-AirShare-Cache": "HIT" }
+      );
     }
 
     const [listing, breadcrumbs, totalStorageUsedBytes] = await Promise.all([
@@ -364,12 +439,10 @@ export async function handleDriveRoutes(
       limit,
       offset,
       totalStorageUsedBytes,
+      syncVersion: cacheVersion,
     };
 
     await deps.cacheStore.putJson(cacheKey, cacheVersion, payload, 30);
-    if (deps.waitUntil) {
-      deps.waitUntil(deps.syncEngine.deltaSync().catch(() => undefined));
-    }
 
     return jsonResponse(payload, 200, { "X-AirShare-Cache": "MISS" });
   }
@@ -754,6 +827,12 @@ export async function handleDriveRoutes(
   // GET /api/search
   if (path === "/api/search" && request.method === "GET") {
     await ensureInitialSync();
+    const liveDelta = await deps.syncEngine
+      .deltaSync({ minIntervalMs: 2000 })
+      .catch(() => null);
+    if (liveDelta) {
+      queueAutoTranscodeForVideos(liveDelta.newVideoIds);
+    }
     const { sortField, sortOrder } = parseSort(url);
     const { limit, offset } = parsePagination(url);
 
@@ -850,7 +929,9 @@ export async function handleDriveRoutes(
       if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
     }
     const summary = await deps.syncEngine.deltaSync();
-    return jsonResponse(summary);
+    queueAutoTranscodeForVideos(summary.newVideoIds);
+    const version = await deps.kvStore.getCacheVersion();
+    return jsonResponse({ ...summary, version });
   }
 
   return null;

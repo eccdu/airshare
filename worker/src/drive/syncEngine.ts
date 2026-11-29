@@ -7,6 +7,34 @@ import type { RootGuard } from "./rootGuard";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const RENDITIONS_FOLDER_NAME = ".airshare_renditions";
 
+const VIDEO_EXTS = new Set(["mp4", "mkv", "mov", "webm", "m4v", "avi", "wmv", "flv"]);
+
+export interface DeltaSyncResult {
+  upserted: number;
+  removed: number;
+  fullResync: boolean;
+  changed: boolean;
+  skipped?: boolean;
+  affectedParentIds: string[];
+  newVideoIds: string[];
+}
+
+interface IsolateSyncState {
+  lastRunAt: number;
+  inFlight: Promise<DeltaSyncResult> | null;
+}
+
+const SYNC_STATE = new WeakMap<KVNamespace, IsolateSyncState>();
+
+function getSyncState(kv: KVNamespace): IsolateSyncState {
+  let state = SYNC_STATE.get(kv);
+  if (!state) {
+    state = { lastRunAt: 0, inFlight: null };
+    SYNC_STATE.set(kv, state);
+  }
+  return state;
+}
+
 export function isHiddenSystemRendition(
   item: StorageItem,
   renditionsFolderId?: string | null
@@ -72,6 +100,12 @@ export function mapStorageItemToIndexed(
   };
 }
 
+function isVideoItem(item: IndexedItem): boolean {
+  if (item.isFolder || item.isTrashed) return false;
+  if (item.mimeType.toLowerCase().startsWith("video/")) return true;
+  return VIDEO_EXTS.has(item.extension.toLowerCase());
+}
+
 export class SyncEngine {
   constructor(
     private readonly kvStore: KvStore,
@@ -79,6 +113,35 @@ export class SyncEngine {
     private readonly provider: StorageProvider,
     private readonly rootGuard: RootGuard
   ) {}
+
+  private async collectSubtreeChildren(
+    startFolderId: string,
+    now: number,
+    renditionsFolderId: string | null
+  ): Promise<IndexedItem[]> {
+    const collected: IndexedItem[] = [];
+    const queue: string[] = [startFolderId];
+    const seen = new Set<string>([startFolderId]);
+
+    while (queue.length > 0) {
+      const folderId = queue.shift()!;
+      let pageToken: string | undefined;
+      do {
+        const page = await this.provider.listChildren(folderId, pageToken);
+        for (const child of page.items) {
+          if (isHiddenSystemRendition(child, renditionsFolderId)) continue;
+          collected.push(mapStorageItemToIndexed(child, folderId, now));
+          if (child.mimeType === FOLDER_MIME && !seen.has(child.id)) {
+            seen.add(child.id);
+            queue.push(child.id);
+          }
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+    }
+
+    return collected;
+  }
 
   async fullResync(): Promise<{ indexed: number }> {
     const cfg = await this.kvStore.getStorageConfig();
@@ -124,24 +187,67 @@ export class SyncEngine {
     const startToken = await this.provider.getStartPageToken();
     await this.kvStore.setSyncToken(startToken);
     await this.kvStore.bumpCacheVersion();
+    getSyncState(this.kvStore.namespace).lastRunAt = Date.now();
 
     return { indexed: collected.length };
   }
 
-  async deltaSync(options?: { forceFull?: boolean }): Promise<{
-    upserted: number;
-    removed: number;
-    fullResync: boolean;
-  }> {
+  async deltaSync(options?: {
+    forceFull?: boolean;
+    minIntervalMs?: number;
+  }): Promise<DeltaSyncResult> {
+    const state = getSyncState(this.kvStore.namespace);
+
     if (options?.forceFull) {
       const full = await this.fullResync();
-      return { upserted: full.indexed, removed: 0, fullResync: true };
+      return {
+        upserted: full.indexed,
+        removed: 0,
+        fullResync: true,
+        changed: true,
+        affectedParentIds: [],
+        newVideoIds: [],
+      };
     }
 
+    // Coalesce concurrent deltaSync calls inside the same Worker isolate
+    if (state.inFlight) {
+      return state.inFlight;
+    }
+
+    const minIntervalMs = options?.minIntervalMs ?? 0;
+    if (minIntervalMs > 0 && Date.now() - state.lastRunAt < minIntervalMs) {
+      return {
+        upserted: 0,
+        removed: 0,
+        fullResync: false,
+        changed: false,
+        skipped: true,
+        affectedParentIds: [],
+        newVideoIds: [],
+      };
+    }
+
+    const run = this.executeDeltaSync().finally(() => {
+      state.inFlight = null;
+      state.lastRunAt = Date.now();
+    });
+    state.inFlight = run;
+    return run;
+  }
+
+  private async executeDeltaSync(): Promise<DeltaSyncResult> {
     const syncToken = await this.kvStore.getSyncToken();
     if (!syncToken) {
       const full = await this.fullResync();
-      return { upserted: full.indexed, removed: 0, fullResync: true };
+      return {
+        upserted: full.indexed,
+        removed: 0,
+        fullResync: true,
+        changed: true,
+        affectedParentIds: [],
+        newVideoIds: [],
+      };
     }
 
     const cfg = await this.kvStore.getStorageConfig();
@@ -152,8 +258,10 @@ export class SyncEngine {
     let upserted = 0;
     let removed = 0;
 
-    const toUpsert: IndexedItem[] = [];
-    const toRemove: string[] = [];
+    const toUpsertMap = new Map<string, IndexedItem>();
+    const toRemoveSet = new Set<string>();
+    const affectedParents = new Set<string>();
+    const newVideoIds = new Set<string>();
 
     while (cursor) {
       const page = await this.provider.listChanges(cursor);
@@ -161,7 +269,15 @@ export class SyncEngine {
         if (change.removed || !change.file) {
           const existing = await this.d1.getItemById(change.fileId);
           if (existing) {
-            toRemove.push(change.fileId);
+            toRemoveSet.add(change.fileId);
+            affectedParents.add(existing.parentId);
+            if (existing.isFolder) {
+              const descendants = await this.d1.listDescendantsAnyState(change.fileId);
+              for (const d of descendants) {
+                toRemoveSet.add(d.driveId);
+                affectedParents.add(d.parentId);
+              }
+            }
             removed++;
           }
           continue;
@@ -176,31 +292,70 @@ export class SyncEngine {
         }
 
         const inside = await this.rootGuard.isItemInsideRoot(change.file);
+        const existingBefore = await this.d1.getItemById(change.fileId);
+
         if (inside) {
           const mapped = mapStorageItemToIndexed(change.file, cfg.rootFolderId, now);
-          toUpsert.push(mapped);
+          toUpsertMap.set(mapped.driveId, mapped);
+          affectedParents.add(mapped.parentId);
+          if (existingBefore && existingBefore.parentId !== mapped.parentId) {
+            affectedParents.add(existingBefore.parentId);
+          }
           upserted++;
-          if (mapped.isFolder && mapped.isTrashed) {
-            const children = await this.d1.listActiveDescendants(mapped.driveId);
-            if (children.length > 0) {
-              await this.d1.markTrashed(
-                children.map((c) => c.driveId),
-                mapped.trashedBy || "drive@sync",
-                mapped.trashedAt || now
+
+          if (
+            isVideoItem(mapped) &&
+            (!existingBefore || existingBefore.modifiedTime !== mapped.modifiedTime)
+          ) {
+            newVideoIds.add(mapped.driveId);
+          }
+
+          if (mapped.isFolder) {
+            if (mapped.isTrashed) {
+              const children = await this.d1.listActiveDescendants(mapped.driveId);
+              if (children.length > 0) {
+                await this.d1.markTrashed(
+                  children.map((c) => c.driveId),
+                  mapped.trashedBy || "drive@sync",
+                  mapped.trashedAt || now
+                );
+              }
+            } else if (!existingBefore) {
+              // Newly created/uploaded or moved-in folder from Drive: index any existing nested children immediately
+              const subtreeItems = await this.collectSubtreeChildren(
+                mapped.driveId,
+                now,
+                renditionsFolderId
               );
+              for (const child of subtreeItems) {
+                toUpsertMap.set(child.driveId, child);
+                affectedParents.add(child.parentId);
+                if (isVideoItem(child)) newVideoIds.add(child.driveId);
+              }
+              upserted += subtreeItems.length;
+            } else if (existingBefore.isTrashed && !mapped.isTrashed) {
+              // Folder restored directly in Google Drive: restore its previously trashed D1 children
+              const descendants = await this.d1.listDescendantsAnyState(
+                mapped.driveId,
+                existingBefore.trashedAt ?? undefined
+              );
+              if (descendants.length > 0) {
+                await this.d1.restoreFromTrash(descendants.map((d) => d.driveId));
+              }
             }
           }
-        } else {
-          // If an item moved outside AirShare root, remove it (and any folder descendants) from index
-          const existing = await this.d1.getItemById(change.fileId);
-          if (existing) {
-            toRemove.push(change.fileId);
-            if (existing.isFolder) {
-              const descendants = await this.d1.listDescendantsAnyState(change.fileId);
-              for (const d of descendants) toRemove.push(d.driveId);
+        } else if (existingBefore) {
+          // Item moved outside AirShare root: remove it and any folder descendants from index
+          toRemoveSet.add(change.fileId);
+          affectedParents.add(existingBefore.parentId);
+          if (existingBefore.isFolder) {
+            const descendants = await this.d1.listDescendantsAnyState(change.fileId);
+            for (const d of descendants) {
+              toRemoveSet.add(d.driveId);
+              affectedParents.add(d.parentId);
             }
-            removed++;
           }
+          removed++;
         }
       }
 
@@ -210,19 +365,31 @@ export class SyncEngine {
       cursor = page.nextPageToken;
     }
 
+    const toUpsert = [...toUpsertMap.values()];
+    const toRemove = [...toRemoveSet.values()];
+
     if (toUpsert.length > 0) {
       await this.d1.upsertItems(toUpsert);
     }
     if (toRemove.length > 0) {
       await this.d1.deletePermanently(toRemove);
     }
-    if (latestStartToken) {
+    // Critical for Cloudflare KV Free Tier (1k writes/day): ONLY write sync token when Google Drive actually advanced it
+    if (latestStartToken && latestStartToken !== syncToken) {
       await this.kvStore.setSyncToken(latestStartToken);
     }
-    if (upserted > 0 || removed > 0) {
+    const changed = upserted > 0 || removed > 0;
+    if (changed) {
       await this.kvStore.bumpCacheVersion();
     }
 
-    return { upserted, removed, fullResync: false };
+    return {
+      upserted,
+      removed,
+      fullResync: false,
+      changed,
+      affectedParentIds: [...affectedParents],
+      newVideoIds: [...newVideoIds],
+    };
   }
 }

@@ -70,6 +70,10 @@ export class KvStore {
     return this.env.AIRSHARE_KV;
   }
 
+  get namespace(): KVNamespace {
+    return this.env.AIRSHARE_KV;
+  }
+
   private get superAdminEmail(): string {
     return normalizeEmail(this.env.SUPER_ADMIN_EMAIL || "inboxashikulislam@gmail.com");
   }

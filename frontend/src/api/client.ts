@@ -7,6 +7,7 @@ import type {
   DashboardStats,
   DriveItem,
   FolderChildrenResponse,
+  LiveSyncResponse,
   RevisionItem,
   SortField,
   SortOrder,
@@ -324,8 +325,16 @@ export class ApiClient {
     return res.events;
   }
 
-  async syncNow(): Promise<{ upserted: number; removed: number }> {
+  async syncNow(): Promise<{ upserted: number; removed: number; version?: string }> {
     return this.request("/api/sync", { method: "POST" });
+  }
+
+  async checkLiveSync(since?: string, force = false): Promise<LiveSyncResponse> {
+    const qs = new URLSearchParams();
+    if (since) qs.set("since", since);
+    if (force) qs.set("force", "1");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request(`/api/sync/live${suffix}`);
   }
 
   async getFileDetails(driveId: string): Promise<{

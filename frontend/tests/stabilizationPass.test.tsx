@@ -421,6 +421,7 @@ describe("Stabilization pass frontend guarantees", () => {
     expect(screen.getByRole("toolbar", { name: "PDF viewer controls" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Toggle page thumbnails" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Print PDF" })).toBeInTheDocument();
+    expect((screen.getByRole("combobox", { name: "PDF zoom preset" }) as HTMLSelectElement).value).toBe("100");
     expect(screen.getByRole("slider", { name: "Video progress" })).toBeInTheDocument();
 
     const settingsBtn = screen.getByRole("button", { name: "Playback settings" });

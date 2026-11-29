@@ -18,6 +18,10 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url
 ).toString();
 
+const CSS_UNITS = 96 / 72; // Standard 96 DPI CSS units so 100% matches Google Drive & Chrome PDF viewer
+const ZOOM_STEPS = [50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200];
+
 interface PdfViewerProps {
   url: string;
   downloadUrl?: string | null;
@@ -136,8 +140,8 @@ function PdfPageCard({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [pageDims, setPageDims] = useState<{ width: number; height: number }>({
-    width: Math.round(794 * scale),
-    height: Math.round(1123 * scale),
+    width: Math.round(595 * scale),
+    height: Math.round(842 * scale),
   });
   const [inView, setInView] = useState(pageNumber <= 3);
 
@@ -265,8 +269,8 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
   const [pageInput, setPageInput] = useState("1");
   const [numPages, setNumPages] = useState(0);
   const [basePageWidth, setBasePageWidth] = useState(612);
-  const [fitWidth, setFitWidth] = useState(true);
-  const [manualScale, setManualScale] = useState(1.15);
+  const [fitWidth, setFitWidth] = useState(false);
+  const [zoomPct, setZoomPct] = useState(100);
   const [containerWidth, setContainerWidth] = useState(900);
   const [showThumbnails, setShowThumbnails] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -285,6 +289,8 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
     setActiveQuery("");
     setPageNum(1);
     setPageInput("1");
+    setFitWidth(false);
+    setZoomPct(100);
 
     const task = pdfjsLib.getDocument({ url });
     task.promise
@@ -327,9 +333,27 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
     return () => observer.disconnect();
   }, [showThumbnails]);
 
-  const effectiveScale = fitWidth
-    ? Math.max(0.55, Math.min(2.0, (containerWidth - 56) / Math.max(200, basePageWidth)))
-    : manualScale;
+  const fitWidthPct = Math.max(
+    50,
+    Math.min(
+      200,
+      Math.round(((containerWidth - 56) / Math.max(200, basePageWidth * CSS_UNITS)) * 100)
+    )
+  );
+  const displayZoomPct = fitWidth ? fitWidthPct : zoomPct;
+  const effectiveScale = (displayZoomPct / 100) * CSS_UNITS;
+
+  const stepZoom = (direction: -1 | 1) => {
+    const base = displayZoomPct;
+    setFitWidth(false);
+    if (direction > 0) {
+      const next = ZOOM_STEPS.find((z) => z > base) ?? 300;
+      setZoomPct(next);
+    } else {
+      const prev = [...ZOOM_STEPS].reverse().find((z) => z < base) ?? 50;
+      setZoomPct(prev);
+    }
+  };
 
   const registerPageRef = useCallback((page: number, el: HTMLDivElement | null) => {
     if (el) pageRefs.current.set(page, el);
@@ -532,10 +556,7 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
           type="button"
           className="icon-btn"
           style={{ color: "#e8eaed", width: 28, height: 28 }}
-          onClick={() => {
-            setFitWidth(false);
-            setManualScale((s) => Math.max(0.5, Number((s - 0.15).toFixed(2))));
-          }}
+          onClick={() => stepZoom(-1)}
           aria-label="Zoom out"
         >
           <ZoomOut size={15} />
@@ -543,14 +564,14 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
 
         <select
           aria-label="PDF zoom preset"
-          value={fitWidth ? "fit" : String(Math.round(effectiveScale * 100))}
+          value={fitWidth ? "fit" : String(displayZoomPct)}
           onChange={(e) => {
             const val = e.target.value;
             if (val === "fit") {
               setFitWidth(true);
             } else {
               setFitWidth(false);
-              setManualScale(Number(val) / 100);
+              setZoomPct(Number(val));
             }
           }}
           className="tabular-nums"
@@ -564,8 +585,11 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
             fontSize: 12,
           }}
         >
-          <option value="fit">Fit width ({Math.round(effectiveScale * 100)}%)</option>
-          {[50, 75, 100, 125, 150, 200].map((pct) => (
+          <option value="fit">Fit width ({fitWidthPct}%)</option>
+          {!fitWidth && !ZOOM_PRESETS.includes(displayZoomPct) && (
+            <option value={String(displayZoomPct)}>{displayZoomPct}%</option>
+          )}
+          {ZOOM_PRESETS.map((pct) => (
             <option key={pct} value={String(pct)}>
               {pct}%
             </option>
@@ -576,10 +600,7 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
           type="button"
           className="icon-btn"
           style={{ color: "#e8eaed", width: 28, height: 28 }}
-          onClick={() => {
-            setFitWidth(false);
-            setManualScale((s) => Math.min(3, Number((s + 0.15).toFixed(2))));
-          }}
+          onClick={() => stepZoom(1)}
           aria-label="Zoom in"
         >
           <ZoomIn size={15} />

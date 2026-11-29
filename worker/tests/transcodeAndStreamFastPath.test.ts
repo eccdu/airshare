@@ -414,4 +414,147 @@ describe("Video transcode pipeline & zero-overhead stream hot-path", () => {
     expect(deletedPermanently).toContain("rend_360p");
     expect(await d1.listVideoRenditions("vid_promo")).toHaveLength(0);
   });
+
+  it("performs zero KV writes during idle /api/sync/live checks and instantly indexes newly uploaded Drive files and folders with nested children", async () => {
+    const kv = createMockKv();
+    const kvPutSpy = vi.spyOn(kv, "put");
+    const { db } = createMockD1();
+    const env = createTestEnv(kv, db);
+    const kvStore = new KvStore(env);
+
+    const files = new Map<string, StorageItem>();
+    files.set(
+      ROOT_ID,
+      makeDriveFile({
+        id: ROOT_ID,
+        name: "AirShare",
+        mimeType: "application/vnd.google-apps.folder",
+        parents: [],
+        sizeBytes: 0,
+      })
+    );
+
+    let changeToken = "tok_100";
+    let pendingChanges: Array<{ fileId: string; removed: boolean; file: StorageItem | null }> = [];
+
+    const provider = {
+      getItem: vi.fn(async (id: string) => files.get(id) ?? null),
+      listChildren: vi.fn(async (folderId: string) => ({
+        items: [...files.values()].filter((f) => f.parents.includes(folderId)),
+      })),
+      getStartPageToken: vi.fn(async () => changeToken),
+      listChanges: vi.fn(async () => {
+        const out = pendingChanges;
+        pendingChanges = [];
+        return { changes: out, newStartPageToken: changeToken };
+      }),
+    } as unknown as StorageProvider;
+
+    const app = createApp({
+      createProvider: () => provider,
+      cache: createMockCache(),
+    });
+
+    const headers = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
+
+    // Initial folder load initializes sync token
+    const initRes = await app.fetch(
+      new Request("https://airshare-api.example.workers.dev/api/folders/root/children", {
+        method: "GET",
+        headers,
+      }),
+      env
+    );
+    expect(initRes.status).toBe(200);
+    const initBody = (await initRes.json()) as { items: unknown[]; syncVersion: string };
+    expect(initBody.items).toHaveLength(0);
+    expect(initBody.syncVersion).toBeTruthy();
+
+    // Idle live sync check must NOT write to KV at all
+    kvPutSpy.mockClear();
+    const idleRes = await app.fetch(
+      new Request(
+        `https://airshare-api.example.workers.dev/api/sync/live?since=${encodeURIComponent(initBody.syncVersion)}&force=1`,
+        { method: "GET", headers }
+      ),
+      env
+    );
+    expect(idleRes.status).toBe(200);
+    const idleBody = (await idleRes.json()) as { changed: boolean; version: string };
+    expect(idleBody.changed).toBe(false);
+    expect(kvPutSpy).not.toHaveBeenCalled();
+
+    // Simulate uploading a new file + moving/creating a folder with a nested file directly in Google Drive
+    const driveDoc = makeDriveFile({
+      id: "drive_direct_pdf",
+      name: "UploadedFromDrive.pdf",
+      mimeType: "application/pdf",
+      parents: [ROOT_ID],
+      sizeBytes: 24_000,
+    });
+    const driveFolder = makeDriveFile({
+      id: "drive_new_folder",
+      name: "Lecture Notes",
+      mimeType: "application/vnd.google-apps.folder",
+      parents: [ROOT_ID],
+      sizeBytes: 0,
+    });
+    const nestedSlide = makeDriveFile({
+      id: "nested_slide_1",
+      name: "Week1.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      parents: ["drive_new_folder"],
+      sizeBytes: 512_000,
+    });
+    files.set(driveDoc.id, driveDoc);
+    files.set(driveFolder.id, driveFolder);
+    files.set(nestedSlide.id, nestedSlide);
+    changeToken = "tok_101";
+    // Notice Google Drive only emits folder change when a folder is moved in; nestedSlide must still be discovered!
+    pendingChanges = [
+      { fileId: driveDoc.id, removed: false, file: driveDoc },
+      { fileId: driveFolder.id, removed: false, file: driveFolder },
+    ];
+
+    const liveRes = await app.fetch(
+      new Request(
+        `https://airshare-api.example.workers.dev/api/sync/live?since=${encodeURIComponent(idleBody.version)}&force=1`,
+        { method: "GET", headers }
+      ),
+      env
+    );
+    expect(liveRes.status).toBe(200);
+    const liveBody = (await liveRes.json()) as {
+      changed: boolean;
+      upserted: number;
+      version: string;
+    };
+    expect(liveBody.changed).toBe(true);
+    expect(liveBody.upserted).toBe(3); // driveDoc + driveFolder + nestedSlide
+    expect(liveBody.version).not.toBe(idleBody.version);
+
+    // Root listing and nested folder listing immediately show the new Drive uploads
+    const rootAfter = await app.fetch(
+      new Request("https://airshare-api.example.workers.dev/api/folders/root/children", {
+        method: "GET",
+        headers,
+      }),
+      env
+    );
+    const rootAfterBody = (await rootAfter.json()) as { items: Array<{ name: string }> };
+    expect(rootAfterBody.items.map((i) => i.name)).toEqual([
+      "Lecture Notes",
+      "UploadedFromDrive.pdf",
+    ]);
+
+    const nestedAfter = await app.fetch(
+      new Request(
+        "https://airshare-api.example.workers.dev/api/folders/drive_new_folder/children",
+        { method: "GET", headers }
+      ),
+      env
+    );
+    const nestedAfterBody = (await nestedAfter.json()) as { items: Array<{ name: string }> };
+    expect(nestedAfterBody.items.map((i) => i.name)).toEqual(["Week1.pptx"]);
+  });
 });

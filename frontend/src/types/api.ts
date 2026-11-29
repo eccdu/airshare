@@ -51,6 +51,15 @@ export interface FolderChildrenResponse {
   limit: number;
   offset: number;
   totalStorageUsedBytes?: number;
+  syncVersion?: string;
+}
+
+export interface LiveSyncResponse {
+  version: string;
+  changed: boolean;
+  upserted: number;
+  removed: number;
+  affectedParentIds: string[];
 }
 
 export interface RevisionItem {

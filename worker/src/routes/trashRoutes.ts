@@ -96,6 +96,7 @@ export async function handleTrashRoutes(
 
   // GET /api/trash -> scoped for regular users, cumulative for Admin / Super Admin
   if (path === "/api/trash" && request.method === "GET") {
+    await deps.syncEngine.deltaSync({ minIntervalMs: 2000 }).catch(() => undefined);
     const sortField = (url.searchParams.get("sort") || "modified") as SortField;
     const sortOrder: SortOrder = url.searchParams.get("order") === "asc" ? "asc" : "desc";
     const limit = Math.max(1, Math.min(250, Number(url.searchParams.get("limit") || "100")));
