@@ -1,0 +1,29 @@
+name = "airshare-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Attach your Cloudflare-zoned custom domain in Cloudflare Dashboard or routes below:
+# routes = [{ pattern = "api.eccdu.com/*", zone_name = "eccdu.com" }]
+
+[vars]
+DEFAULT_API_PUBLIC_URL = "https://api.eccdu.com"
+FRONTEND_URL = "https://eccdu.github.io/airshare"
+ALLOWED_ORIGINS = "https://eccdu.github.io,http://localhost:5173,http://127.0.0.1:5173"
+DEFAULT_DRIVE_ACCOUNT_EMAIL = "mail.airshare@gmail.com"
+DEFAULT_ROOT_FOLDER_NAME = "AirShare"
+DEFAULT_ROOT_FOLDER_ID = "1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v"
+SUPER_ADMIN_EMAIL = "inboxashikulislam@gmail.com"
+
+[[kv_namespaces]]
+binding = "AIRSHARE_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+preview_id = "REPLACE_WITH_KV_PREVIEW_ID"
+
+[[d1_databases]]
+binding = "AIRSHARE_DB"
+database_name = "airshare-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/5 * * * *", "0 3 * * *"]

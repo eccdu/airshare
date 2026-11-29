@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AirShare — Redirecting</title>
+    <script>
+      (function () {
+        var base = "/airshare";
+        var path = window.location.pathname;
+        var rest = path.indexOf(base) === 0 ? path.slice(base.length) : path;
+        var hash = window.location.hash || ("#" + (rest || "/") + window.location.search);
+        window.location.replace(window.location.origin + base + "/" + hash);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
