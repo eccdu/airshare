@@ -143,11 +143,11 @@ export async function handleDriveRoutes(
         scope: "stream",
         targetId: body.driveId,
         iat: nowSec,
-        exp: nowSec + 300,
+        exp: nowSec + 14400,
       },
       deps.env.JWT_SECRET
     );
-    return jsonResponse({ ticket, expiresIn: 300 });
+    return jsonResponse({ ticket, expiresIn: 14400 });
   }
 
   // Trigger initial sync automatically if index has never synced yet
@@ -562,9 +562,9 @@ export async function handleDriveRoutes(
     return jsonResponse({ item: indexed });
   }
 
-  // GET /api/files/:id/stream (supports HTTP Range 206, Export, and Edge Cache)
+  // GET / HEAD /api/files/:id/stream (supports HTTP Range 206, Export, and Edge Cache)
   const streamMatch = path.match(/^\/api\/files\/([^/]+)\/stream$/);
-  if (streamMatch && request.method === "GET") {
+  if (streamMatch && (request.method === "GET" || request.method === "HEAD")) {
     const id = safeDecodeParam(streamMatch[1]!);
     const { item } = await deps.rootGuard.assertInsideRoot(id);
     const isDownload = url.searchParams.get("download") === "1";
@@ -580,11 +580,54 @@ export async function handleDriveRoutes(
       ? `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
       : `inline; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
 
+    const effectiveMime = exportSpec
+      ? exportSpec.mimeType
+      : sanitizeStreamMime(item.mimeType, isDownload);
+
+    if (request.method === "HEAD") {
+      const headHeaders = new Headers();
+      headHeaders.set("Content-Type", effectiveMime);
+      headHeaders.set("Content-Disposition", disposition);
+      headHeaders.set("Accept-Ranges", exportSpec ? "none" : "bytes");
+      if (!exportSpec && item.sizeBytes > 0) {
+        headHeaders.set("Content-Length", String(item.sizeBytes));
+      }
+      return new Response(null, { status: 200, headers: headHeaders });
+    }
+
+    const STREAM_CHUNK_BYTES = 4 * 1024 * 1024;
+    let effectiveRange = rangeHeader;
+    if (!isDownload && !exportSpec && item.sizeBytes > 0) {
+      const isMedia =
+        item.mimeType.startsWith("video/") || item.mimeType.startsWith("audio/");
+      if (rangeHeader) {
+        const match = rangeHeader.match(/^bytes=(\d+)-(\d*)$/i);
+        if (match) {
+          const start = Number(match[1]);
+          const rawEnd = match[2] ? Number(match[2]) : null;
+          if (start >= item.sizeBytes || (rawEnd !== null && rawEnd < start)) {
+            return new Response(null, {
+              status: 416,
+              headers: {
+                "Content-Range": `bytes */${item.sizeBytes}`,
+                "Accept-Ranges": "bytes",
+              },
+            });
+          }
+          const desiredEnd = rawEnd !== null ? Math.min(rawEnd, item.sizeBytes - 1) : item.sizeBytes - 1;
+          const boundedEnd = Math.min(desiredEnd, start + STREAM_CHUNK_BYTES - 1);
+          effectiveRange = `bytes=${start}-${boundedEnd}`;
+        }
+      } else if (isMedia && item.sizeBytes > STREAM_CHUNK_BYTES) {
+        effectiveRange = `bytes=0-${STREAM_CHUNK_BYTES - 1}`;
+      }
+    }
+
     const cacheVersion = await deps.kvStore.getCacheVersion();
-    const cacheKey = `stream:${id}:${item.modifiedTime}:${exportSpec ? exportPref : rangeHeader || "full"}:${isDownload ? "dl" : "in"}`;
+    const cacheKey = `stream:${id}:${item.modifiedTime}:${exportSpec ? exportPref : effectiveRange || "full"}:${isDownload ? "dl" : "in"}`;
     const cachedRes = await deps.cacheStore.getResponse(cacheKey, cacheVersion);
 
-    if (isDownload || !rangeHeader || rangeHeader.startsWith("bytes=0-")) {
+    if (isDownload || !effectiveRange || effectiveRange.startsWith("bytes=0-")) {
       const recordPromises = [
         deps.d1.incrementDailyStat("downloads", deps.auth.email),
         deps.d1.recordActivity({
@@ -599,24 +642,25 @@ export async function handleDriveRoutes(
       else await Promise.all(recordPromises);
     }
 
-    const effectiveMime = exportSpec
-      ? exportSpec.mimeType
-      : sanitizeStreamMime(item.mimeType, isDownload);
-
     if (cachedRes) {
       const headers = new Headers(cachedRes.headers);
       headers.set("X-AirShare-Cache", "HIT");
       headers.set("Content-Type", effectiveMime);
       headers.set("Content-Disposition", disposition);
+      headers.set("Accept-Ranges", exportSpec ? "none" : "bytes");
       headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
       return new Response(cachedRes.body, { status: cachedRes.status, headers });
     }
 
     const upstream = exportSpec
       ? await deps.provider.exportFile(id, exportSpec.mimeType)
-      : await deps.provider.streamFile(id, rangeHeader);
+      : await deps.provider.streamFile(id, effectiveRange);
 
-    const headers = new Headers(upstream.headers);
+    const headers = new Headers();
+    for (const hName of ["Content-Length", "Content-Range", "ETag", "Last-Modified"]) {
+      const v = upstream.headers.get(hName);
+      if (v) headers.set(hName, v);
+    }
     headers.set("Content-Type", effectiveMime);
     headers.set("Content-Disposition", disposition);
     headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
@@ -634,7 +678,14 @@ export async function handleDriveRoutes(
       contentLength > 0 &&
       contentLength <= 10 * 1024 * 1024
     ) {
-      await deps.cacheStore.putResponse(cacheKey, cacheVersion, response.clone(), 1800);
+      const cacheWrite = deps.cacheStore.putResponse(
+        cacheKey,
+        cacheVersion,
+        response.clone(),
+        1800
+      );
+      if (deps.waitUntil) deps.waitUntil(cacheWrite);
+      else await cacheWrite;
     }
 
     return response;

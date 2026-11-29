@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { signJwt } from "../src/auth/crypto";
 import { createApp } from "../src/index";
+import { CacheStore } from "../src/repositories/cacheStore";
 import { D1Repo } from "../src/repositories/d1Repo";
 import { KvStore } from "../src/repositories/kvStore";
 import { GoogleDriveStorageProvider } from "../src/storage-provider/googleDriveProvider";
@@ -302,5 +303,126 @@ describe("Stabilization pass backend guarantees", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("caches 206 streams safely without Cache API 206 errors and bounds open-ended video ranges", async () => {
+    const kv = createMockKv();
+    const { db } = createMockD1();
+    const env = createTestEnv(kv, db);
+    const d1 = new D1Repo(db);
+    await kv.put("drive:sync_token", "sync-1");
+
+    const bigVideoSize = 458_707_271;
+    await d1.upsertItems([
+      makeIndexed({
+        driveId: "vid_promo",
+        name: "PROMO.mp4",
+        extension: "mp4",
+        mimeType: "video/mp4",
+        parentId: ROOT_ID,
+        sizeBytes: bigVideoSize,
+      }),
+    ]);
+
+    const seenRanges: Array<string | null> = [];
+    const fakeProvider = {
+      getItem: async (id: string) => ({
+        id,
+        name: id === ROOT_ID ? "AirShare" : "PROMO.mp4",
+        mimeType: id === ROOT_ID ? "application/vnd.google-apps.folder" : "video/mp4",
+        parents: id === ROOT_ID ? ["MY_DRIVE"] : [ROOT_ID],
+        driveId: null,
+        sizeBytes: id === ROOT_ID ? 0 : bigVideoSize,
+        md5Checksum: null,
+        createdTime: 1000,
+        modifiedTime: 2000,
+        trashed: false,
+        webViewLink: null,
+        webContentLink: null,
+        thumbnailLink: null,
+        hasThumbnail: false,
+        appProperties: {},
+      }),
+      streamFile: async (_id: string, rangeHeader?: string | null) => {
+        seenRanges.push(rangeHeader ?? null);
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 206,
+          headers: {
+            "Content-Type": "video/mp4",
+            "Content-Length": "4",
+            "Content-Range": `bytes 0-4194303/${bigVideoSize}`,
+            Vary: "*",
+          },
+        });
+      },
+    } as unknown as StorageProvider;
+
+    // Strict Cloudflare-like Cache mock that rejects status 206 directly in put()
+    const mem = new Map<string, Response>();
+    const strictCache = {
+      match: async (req: RequestInfo | URL) => {
+        const key = typeof req === "string" ? req : req instanceof Request ? req.url : req.toString();
+        return mem.get(key)?.clone();
+      },
+      put: async (req: RequestInfo | URL, res: Response) => {
+        if (res.status === 206) {
+          throw new TypeError("Partial responses (status code 206) cannot be put in cache");
+        }
+        const key = typeof req === "string" ? req : req instanceof Request ? req.url : req.toString();
+        mem.set(key, res.clone());
+      },
+      delete: async () => true,
+      add: async () => undefined,
+      addAll: async () => undefined,
+      keys: async () => [],
+      matchAll: async () => [],
+    } as unknown as Cache;
+
+    // Direct CacheStore 206 roundtrip test
+    const cs = new CacheStore("https://airshare-api.example.workers.dev", strictCache);
+    await cs.putResponse(
+      "k206",
+      "1",
+      new Response("abcd", { status: 206, headers: { "Content-Range": "bytes 0-3/10" } }),
+      60
+    );
+    const restored = await cs.getResponse("k206", "1");
+    expect(restored?.status).toBe(206);
+    expect(restored?.headers.get("Content-Range")).toBe("bytes 0-3/10");
+
+    const app = createApp({ createProvider: () => fakeProvider, cache: strictCache });
+    const headers = await authHeadersFor(new KvStore(env), env, "alice@econ.du.ac.bd", "user");
+
+    // 1. Open-ended Range: bytes=0- is bounded to 4 MiB and cached without throwing 500
+    const first = await app.fetch(
+      new Request("https://airshare-api.example.workers.dev/api/files/vid_promo/stream", {
+        headers: { ...headers, Range: "bytes=0-" },
+      }),
+      env
+    );
+    expect(first.status).toBe(206);
+    expect(seenRanges[0]).toBe("bytes=0-4194303");
+    expect(first.headers.get("Accept-Ranges")).toBe("bytes");
+
+    // Second hit returns cached 206 cleanly
+    const second = await app.fetch(
+      new Request("https://airshare-api.example.workers.dev/api/files/vid_promo/stream", {
+        headers: { ...headers, Range: "bytes=0-" },
+      }),
+      env
+    );
+    expect(second.status).toBe(206);
+    expect(second.headers.get("X-AirShare-Cache")).toBe("HIT");
+
+    // HEAD probe works without fetching Drive body
+    const headRes = await app.fetch(
+      new Request("https://airshare-api.example.workers.dev/api/files/vid_promo/stream", {
+        method: "HEAD",
+        headers,
+      }),
+      env
+    );
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("Content-Length")).toBe(String(bigVideoSize));
   });
 });

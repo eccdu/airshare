@@ -416,6 +416,7 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     const url = new URL(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`);
     url.searchParams.set("alt", "media");
     url.searchParams.set("supportsAllDrives", "true");
+    url.searchParams.set("acknowledgeAbuse", "true");
 
     const headers: Record<string, string> = {};
     if (rangeHeader) {

@@ -62,33 +62,36 @@ export function PreviewModal({ item, onClose }: PreviewModalProps) {
     setError(null);
     setStreamUrl(null);
 
-    api
-      .createStreamTicket(item.driveId)
-      .then((ticket) => {
-        if (cancelled) return;
+    const fetchTicket = async (): Promise<string | null> => {
+      try {
+        const ticket = await api.createStreamTicket(item.driveId);
+        if (cancelled) return null;
         const exportMode =
           isGoogleDoc && (category === "word" || category === "excel" || category === "powerpoint")
             ? "office"
             : isGoogleDoc
               ? "pdf"
               : undefined;
-        setStreamUrl(
-          api.buildStreamUrl(item.driveId, ticket, {
-            export: exportMode,
-          })
-        );
+        const nextStream = api.buildStreamUrl(item.driveId, ticket, {
+          export: exportMode,
+        });
+        setStreamUrl(nextStream);
         setDownloadUrl(
           api.buildStreamUrl(item.driveId, ticket, {
             download: true,
             export: exportMode,
           })
         );
-      })
-      .catch((err) => {
+        return nextStream;
+      } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Failed to initialize preview");
         }
-      });
+        return null;
+      }
+    };
+
+    void fetchTicket();
 
     return () => {
       cancelled = true;
@@ -194,7 +197,9 @@ export function PreviewModal({ item, onClose }: PreviewModalProps) {
               </div>
             }
           >
-            {category === "pdf" && <PdfViewer url={streamUrl} />}
+            {category === "pdf" && (
+              <PdfViewer url={streamUrl} downloadUrl={downloadUrl} fileName={item.name} />
+            )}
             {(category === "word" || category === "excel" || category === "powerpoint") && (
               <OfficeViewer url={streamUrl} kind={category} name={item.name} />
             )}
@@ -206,7 +211,12 @@ export function PreviewModal({ item, onClose }: PreviewModalProps) {
               />
             )}
             {(category === "video" || category === "audio") && (
-              <MediaPlayer item={item} url={streamUrl} isVideo={category === "video"} />
+              <MediaPlayer
+                item={item}
+                url={streamUrl}
+                downloadUrl={downloadUrl}
+                isVideo={category === "video"}
+              />
             )}
             {(category === "text" || category === "markdown") && (
               <TextCodeViewer url={streamUrl} isMarkdown={category === "markdown"} />

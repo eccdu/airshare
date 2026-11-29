@@ -231,3 +231,63 @@ a:focus-visible {
     display: none !important;
   }
 }
+
+/* PDF.js selectable TextLayer rules */
+.textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  -moz-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 2;
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.textLayer ::selection {
+  background: rgba(0, 90, 126, 0.35);
+}
+
+.textLayer br::selection {
+  background: transparent;
+}
+
+.textLayer .as-pdf-hit {
+  background-color: rgba(250, 204, 21, 0.42);
+  border-radius: 2px;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .as-pdf-print-area,
+  .as-pdf-print-area * {
+    visibility: visible;
+  }
+  .as-pdf-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+  }
+}

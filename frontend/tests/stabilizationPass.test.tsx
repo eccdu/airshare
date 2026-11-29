@@ -7,6 +7,8 @@ import { MoveModal } from "../src/components/drive/MoveModal";
 import { ItemList } from "../src/components/drive/ItemList";
 import { MobileDrawer } from "../src/components/layout/MobileDrawer";
 import { ImageSvgViewer } from "../src/components/preview/ImageSvgViewer";
+import { MediaPlayer } from "../src/components/preview/MediaPlayer";
+import { PdfViewer } from "../src/components/preview/PdfViewer";
 import { TextCodeViewer } from "../src/components/preview/TextCodeViewer";
 import { ZipViewer } from "../src/components/preview/ZipViewer";
 import { AuthProvider } from "../src/context/AuthContext";
@@ -365,5 +367,68 @@ describe("Stabilization pass frontend guarantees", () => {
     expect(client.isConfigured()).toBe(false);
     expect(await client.refreshSession()).toBe(false);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders Google-Drive-style PDF viewer toolbar and custom video player without crossOrigin credential lockouts", async () => {
+    const AuthCtxMod = await import("../src/context/AuthContext");
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      api: {
+        listFolderChildren: vi.fn().mockResolvedValue({ items: [] }),
+        createStreamTicket: vi.fn().mockResolvedValue("fresh-ticket"),
+        buildStreamUrl: vi.fn().mockReturnValue("https://airshare-api.example.workers.dev/api/files/v1/stream?st=fresh-ticket"),
+      },
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    const sampleVideo: DriveItem = {
+      driveId: "v1",
+      name: "PROMO.mp4",
+      extension: "mp4",
+      mimeType: "video/mp4",
+      isFolder: false,
+      parentId: "root",
+      driveSpaceId: null,
+      sizeBytes: 458707271,
+      md5Checksum: null,
+      createdTime: Date.now(),
+      modifiedTime: Date.now(),
+      uploadedBy: "inboxashikulislam@gmail.com",
+      isTrashed: false,
+      trashedBy: null,
+      trashedAt: null,
+      webViewLink: null,
+      webContentLink: null,
+      thumbnailLink: null,
+      hasThumbnail: false,
+      syncedAt: Date.now(),
+      starred: false,
+      publicShareLink: null,
+    };
+
+    const { container } = render(
+      <ThemeProvider>
+        <ToastProvider>
+          <PdfViewer url="https://airshare-api.example.workers.dev/api/files/p1/stream?st=t1" />
+          <MediaPlayer
+            item={sampleVideo}
+            url="https://airshare-api.example.workers.dev/api/files/v1/stream?st=t2"
+            downloadUrl="https://airshare-api.example.workers.dev/api/files/v1/stream?st=t2&download=1"
+            isVideo={true}
+          />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    expect(screen.getByRole("toolbar", { name: "PDF viewer controls" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Toggle page thumbnails" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print PDF" })).toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "Video progress" })).toBeInTheDocument();
+
+    const videoEl = container.querySelector("video");
+    expect(videoEl).not.toBeNull();
+    expect(videoEl?.getAttribute("crossOrigin")).toBeNull();
+
+    // Error state displays actionable recovery alert instead of dead silent 0:00 player
+    fireEvent.error(videoEl!);
+    expect(await screen.findByRole("button", { name: "Reload stream" })).toBeInTheDocument();
   });
 });
