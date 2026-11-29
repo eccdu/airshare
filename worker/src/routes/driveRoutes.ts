@@ -1,4 +1,6 @@
+import { signJwt } from "../auth/crypto";
 import { canMutateItem } from "../auth/rbac";
+import { resolveVerifiedItem } from "../drive/resolveItem";
 import { mapStorageItemToIndexed } from "../drive/syncEngine";
 import type { RootGuard } from "../drive/rootGuard";
 import type { SyncEngine } from "../drive/syncEngine";
@@ -52,6 +54,24 @@ function safeFileName(name: string): string {
   return name.replace(/["\r\n]/g, "_");
 }
 
+const ACTIVE_SCRIPT_MIMES = new Set([
+  "text/html",
+  "application/xhtml+xml",
+  "image/svg+xml",
+  "text/xml",
+  "application/xml",
+  "application/javascript",
+  "text/javascript",
+]);
+
+function sanitizeStreamMime(mimeType: string, isDownload: boolean): string {
+  const base = (mimeType || "application/octet-stream").split(";")[0]!.trim().toLowerCase();
+  if (!isDownload && ACTIVE_SCRIPT_MIMES.has(base)) {
+    return "text/plain; charset=utf-8";
+  }
+  return mimeType || "application/octet-stream";
+}
+
 async function copyFolderRecursive(
   srcFolderId: string,
   destParentId: string,
@@ -100,6 +120,34 @@ export async function handleDriveRoutes(
   const url = new URL(request.url);
   const path = url.pathname;
   const storageCfg = await deps.kvStore.getStorageConfig();
+
+  // POST /api/auth/stream-ticket (RootGuard verified BEFORE ticket issuance)
+  if (path === "/api/auth/stream-ticket" && request.method === "POST") {
+    const csrf = verifyOriginAndCsrf(request, deps.systemCfg, deps.auth.session);
+    if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
+
+    const body = (await request.json().catch(() => ({}))) as { driveId?: string };
+    if (!body.driveId) return errorResponse(400, "Missing driveId");
+
+    await deps.rootGuard.assertInsideRoot(body.driveId);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ticket = await signJwt(
+      {
+        sub: deps.auth.email,
+        name: deps.auth.name,
+        avatarUrl: deps.auth.avatarUrl,
+        role: deps.auth.role,
+        sid: deps.auth.sid,
+        scope: "stream",
+        targetId: body.driveId,
+        iat: nowSec,
+        exp: nowSec + 300,
+      },
+      deps.env.JWT_SECRET
+    );
+    return jsonResponse({ ticket, expiresIn: 300 });
+  }
 
   // Trigger initial sync automatically if index has never synced yet
   const ensureInitialSync = async () => {
@@ -222,9 +270,7 @@ export async function handleDriveRoutes(
     const newName = body.name?.trim();
     if (!newName) return errorResponse(400, "New name is required");
 
-    await deps.rootGuard.assertInsideRoot(id);
-    const existing = await deps.d1.getItemById(id, deps.auth.email);
-    if (!existing) return errorResponse(404, "Item not found");
+    const existing = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
 
     if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
       return errorResponse(
@@ -282,13 +328,10 @@ export async function handleDriveRoutes(
       return errorResponse(400, "Cannot move a folder into itself");
     }
 
-    await Promise.all([
-      deps.rootGuard.assertInsideRoot(id),
+    const [, existing] = await Promise.all([
       deps.rootGuard.assertInsideRoot(targetParentId),
+      resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email),
     ]);
-
-    const existing = await deps.d1.getItemById(id, deps.auth.email);
-    if (!existing) return errorResponse(404, "Item not found");
 
     if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
       return errorResponse(
@@ -414,9 +457,7 @@ export async function handleDriveRoutes(
   const fileMetaMatch = path.match(/^\/api\/files\/([^/]+)$/);
   if (fileMetaMatch && request.method === "GET") {
     const id = decodeURIComponent(fileMetaMatch[1]!);
-    await deps.rootGuard.assertInsideRoot(id);
-    const item = await deps.d1.getItemById(id, deps.auth.email);
-    if (!item) return errorResponse(404, "File not found");
+    const item = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
 
     const breadcrumbs = await deps.d1.getDynamicBreadcrumbs(
       item.parentId,
@@ -482,9 +523,7 @@ export async function handleDriveRoutes(
 
     const id = decodeURIComponent(revRestoreMatch[1]!);
     const revId = decodeURIComponent(revRestoreMatch[2]!);
-    await deps.rootGuard.assertInsideRoot(id);
-    const existing = await deps.d1.getItemById(id, deps.auth.email);
-    if (!existing) return errorResponse(404, "File not found");
+    const existing = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
 
     if (!canMutateItem(existing, deps.auth.email, deps.auth.role)) {
       return errorResponse(
@@ -557,10 +596,16 @@ export async function handleDriveRoutes(
       else await Promise.all(recordPromises);
     }
 
+    const effectiveMime = exportSpec
+      ? exportSpec.mimeType
+      : sanitizeStreamMime(item.mimeType, isDownload);
+
     if (cachedRes) {
       const headers = new Headers(cachedRes.headers);
       headers.set("X-AirShare-Cache", "HIT");
+      headers.set("Content-Type", effectiveMime);
       headers.set("Content-Disposition", disposition);
+      headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
       return new Response(cachedRes.body, { status: cachedRes.status, headers });
     }
 
@@ -569,8 +614,9 @@ export async function handleDriveRoutes(
       : await deps.provider.streamFile(id, rangeHeader);
 
     const headers = new Headers(upstream.headers);
-    headers.set("Content-Type", exportSpec ? exportSpec.mimeType : item.mimeType);
+    headers.set("Content-Type", effectiveMime);
     headers.set("Content-Disposition", disposition);
+    headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
     headers.set("Accept-Ranges", exportSpec ? "none" : "bytes");
     headers.set("X-AirShare-Cache", "MISS");
 
@@ -602,6 +648,7 @@ export async function handleDriveRoutes(
     if (cached) {
       const headers = new Headers(cached.headers);
       headers.set("X-AirShare-Cache", "HIT");
+      headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
       return new Response(cached.body, { status: 200, headers });
     }
 
@@ -610,6 +657,7 @@ export async function handleDriveRoutes(
       status: 200,
       headers: {
         "Content-Type": upstream.headers.get("Content-Type") || "image/png",
+        "Content-Security-Policy": "sandbox; default-src 'none'",
         "X-AirShare-Cache": "MISS",
       },
     });

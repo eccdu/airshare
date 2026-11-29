@@ -38,11 +38,11 @@ export function AdminDashboardPage() {
   const [logActionFilter, setLogActionFilter] = useState("");
   const [logUserFilter, setLogUserFilter] = useState("");
 
-  const [access, setAccess] = useState<AccessControlConfig>({
-    domainWhitelist: [],
-    userWhitelist: [],
-    domainBlocklist: [],
-    userBlocklist: [],
+  const [accessDraft, setAccessDraft] = useState({
+    domainWhitelist: "",
+    userWhitelist: "",
+    domainBlocklist: "",
+    userBlocklist: "",
   });
 
   const [admins, setAdmins] = useState<AdminRecordView[]>([]);
@@ -53,6 +53,7 @@ export function AdminDashboardPage() {
   const [clientSecretInput, setClientSecretInput] = useState("");
   const [refreshTokenInput, setRefreshTokenInput] = useState("");
   const [systemCfg, setSystemCfg] = useState<SystemConfigView | null>(null);
+  const [originsDraft, setOriginsDraft] = useState("");
   const [saving, setSaving] = useState(false);
 
   const loadOverviewAndLogs = useCallback(async () => {
@@ -81,14 +82,34 @@ export function AdminDashboardPage() {
         api.getAdminStorageConfig(),
         api.getAdminSystemConfig(),
       ]);
-      setAccess(acc);
+      setAccessDraft({
+        domainWhitelist: acc.domainWhitelist.join("\n"),
+        userWhitelist: acc.userWhitelist.join("\n"),
+        domainBlocklist: acc.domainBlocklist.join("\n"),
+        userBlocklist: acc.userBlocklist.join("\n"),
+      });
       setAdmins(adm);
       setStorage(stg);
       setSystemCfg(sys);
+      setOriginsDraft(sys.allowedOrigins.join("\n"));
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to load settings", "error");
     }
   }, [api, isSuperAdmin, pushToast]);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      if (e.data?.type === "airshare_drive_connected") {
+        pushToast("Google Drive storage account authorized!", "success");
+        void loadSuperAdminConfigs();
+      } else if (e.data?.type === "airshare_drive_error") {
+        pushToast(`Drive OAuth failed: ${e.data.error}`, "error");
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [loadSuperAdminConfigs, pushToast]);
 
   useEffect(() => {
     if (!isAdminVerified) {
@@ -301,9 +322,9 @@ export function AdminDashboardPage() {
                   <textarea
                     rows={5}
                     className="field-textarea"
-                    value={access.domainWhitelist.join("\n")}
+                    value={accessDraft.domainWhitelist}
                     onChange={(e) =>
-                      setAccess({ ...access, domainWhitelist: parseLines(e.target.value) })
+                      setAccessDraft({ ...accessDraft, domainWhitelist: e.target.value })
                     }
                   />
                 </label>
@@ -313,9 +334,9 @@ export function AdminDashboardPage() {
                   <textarea
                     rows={5}
                     className="field-textarea"
-                    value={access.userWhitelist.join("\n")}
+                    value={accessDraft.userWhitelist}
                     onChange={(e) =>
-                      setAccess({ ...access, userWhitelist: parseLines(e.target.value) })
+                      setAccessDraft({ ...accessDraft, userWhitelist: e.target.value })
                     }
                   />
                 </label>
@@ -325,9 +346,9 @@ export function AdminDashboardPage() {
                   <textarea
                     rows={5}
                     className="field-textarea"
-                    value={access.domainBlocklist.join("\n")}
+                    value={accessDraft.domainBlocklist}
                     onChange={(e) =>
-                      setAccess({ ...access, domainBlocklist: parseLines(e.target.value) })
+                      setAccessDraft({ ...accessDraft, domainBlocklist: e.target.value })
                     }
                   />
                 </label>
@@ -337,9 +358,9 @@ export function AdminDashboardPage() {
                   <textarea
                     rows={5}
                     className="field-textarea"
-                    value={access.userBlocklist.join("\n")}
+                    value={accessDraft.userBlocklist}
                     onChange={(e) =>
-                      setAccess({ ...access, userBlocklist: parseLines(e.target.value) })
+                      setAccessDraft({ ...accessDraft, userBlocklist: e.target.value })
                     }
                   />
                 </label>
@@ -353,8 +374,19 @@ export function AdminDashboardPage() {
                   onClick={async () => {
                     setSaving(true);
                     try {
-                      const updated = await api.updateAdminAccess(access);
-                      setAccess(updated);
+                      const payload: AccessControlConfig = {
+                        domainWhitelist: parseLines(accessDraft.domainWhitelist),
+                        userWhitelist: parseLines(accessDraft.userWhitelist),
+                        domainBlocklist: parseLines(accessDraft.domainBlocklist),
+                        userBlocklist: parseLines(accessDraft.userBlocklist),
+                      };
+                      const updated = await api.updateAdminAccess(payload);
+                      setAccessDraft({
+                        domainWhitelist: updated.domainWhitelist.join("\n"),
+                        userWhitelist: updated.userWhitelist.join("\n"),
+                        domainBlocklist: updated.domainBlocklist.join("\n"),
+                        userBlocklist: updated.userBlocklist.join("\n"),
+                      });
                       pushToast("Access rules saved and enforced", "success");
                     } catch (err) {
                       pushToast(err instanceof Error ? err.message : "Save failed", "error");
@@ -624,7 +656,14 @@ export function AdminDashboardPage() {
                   onClick={async () => {
                     try {
                       const { authUrl } = await api.startDriveOAuthConnect();
-                      window.location.href = authUrl;
+                      const popup = window.open(
+                        authUrl,
+                        "airshare_drive_oauth",
+                        "width=540,height=680"
+                      );
+                      if (!popup) {
+                        window.location.href = authUrl;
+                      }
                     } catch (err) {
                       pushToast(err instanceof Error ? err.message : "OAuth connect failed", "error");
                     }
@@ -741,13 +780,8 @@ export function AdminDashboardPage() {
                   <textarea
                     rows={3}
                     className="field-textarea"
-                    value={systemCfg.allowedOrigins.join("\n")}
-                    onChange={(e) =>
-                      setSystemCfg({
-                        ...systemCfg,
-                        allowedOrigins: parseLines(e.target.value),
-                      })
-                    }
+                    value={originsDraft}
+                    onChange={(e) => setOriginsDraft(e.target.value)}
                   />
                 </label>
               </div>
@@ -758,8 +792,12 @@ export function AdminDashboardPage() {
                   className="btn btn-primary"
                   onClick={async () => {
                     try {
-                      const updated = await api.updateAdminSystemConfig(systemCfg);
+                      const updated = await api.updateAdminSystemConfig({
+                        ...systemCfg,
+                        allowedOrigins: parseLines(originsDraft),
+                      });
                       setSystemCfg(updated);
+                      setOriginsDraft(updated.allowedOrigins.join("\n"));
                       pushToast("System settings saved", "success");
                     } catch (err) {
                       pushToast(err instanceof Error ? err.message : "Failed to save settings", "error");

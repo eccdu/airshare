@@ -143,13 +143,28 @@ export class SyncEngine {
 
         const inside = await this.rootGuard.isItemInsideRoot(change.file);
         if (inside) {
-          toUpsert.push(mapStorageItemToIndexed(change.file, cfg.rootFolderId, now));
+          const mapped = mapStorageItemToIndexed(change.file, cfg.rootFolderId, now);
+          toUpsert.push(mapped);
           upserted++;
+          if (mapped.isFolder && mapped.isTrashed) {
+            const children = await this.d1.listActiveDescendants(mapped.driveId);
+            if (children.length > 0) {
+              await this.d1.markTrashed(
+                children.map((c) => c.driveId),
+                mapped.trashedBy || "drive@sync",
+                mapped.trashedAt || now
+              );
+            }
+          }
         } else {
-          // If an item moved outside AirShare root, remove it from our index immediately
+          // If an item moved outside AirShare root, remove it (and any folder descendants) from index
           const existing = await this.d1.getItemById(change.fileId);
           if (existing) {
             toRemove.push(change.fileId);
+            if (existing.isFolder) {
+              const descendants = await this.d1.listDescendantsAnyState(change.fileId);
+              for (const d of descendants) toRemove.push(d.driveId);
+            }
             removed++;
           }
         }

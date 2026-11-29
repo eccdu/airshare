@@ -166,6 +166,31 @@ export class ApiClient {
     return `${this.baseUrl}/api/files/${encodeURIComponent(driveId)}/thumbnail?st=${encodeURIComponent(ticket)}`;
   }
 
+  async fetchThumbnailBlobUrl(driveId: string, signal?: AbortSignal): Promise<string> {
+    const runFetch = async () => {
+      const auth = this.opts.getAuth();
+      const headers = new Headers();
+      if (auth.accessToken) {
+        headers.set("Authorization", `Bearer ${auth.accessToken}`);
+      }
+      return this.fetchFn(
+        `${this.baseUrl}/api/files/${encodeURIComponent(driveId)}/thumbnail`,
+        { method: "GET", credentials: "include", headers, signal }
+      );
+    };
+
+    let res = await runFetch();
+    if (res.status === 401) {
+      const ok = await this.refreshSession();
+      if (ok) res = await runFetch();
+    }
+    if (!res.ok) {
+      throw new ApiError(res.status, `Thumbnail fetch failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  }
+
   // Drive Operations
   async listFolderChildren(
     folderId: string,

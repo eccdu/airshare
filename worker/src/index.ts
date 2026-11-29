@@ -1,6 +1,7 @@
 import { handleScheduledTask } from "./cron/scheduledTasks";
 import { RootBoundaryError, RootGuard } from "./drive/rootGuard";
 import { SyncEngine } from "./drive/syncEngine";
+import { InMemoryRateLimiter } from "./middleware/rateLimiter";
 import {
   applyCorsAndSecurityHeaders,
   authenticateRequest,
@@ -35,6 +36,7 @@ export interface AppOverrides {
 }
 
 export function createApp(overrides: AppOverrides = {}) {
+  const rateLimiter = new InMemoryRateLimiter();
   return {
     async fetch(
       request: Request,
@@ -74,11 +76,8 @@ export function createApp(overrides: AppOverrides = {}) {
           );
         }
 
-        // Rate limit check per IP
-        const rl = await kvStore.checkAndIncrementRateLimit(
-          ip,
-          systemCfg.rateLimitPerMin
-        );
+        // Rate limit check per IP (in-isolate to preserve KV 1k writes/day free-tier cap)
+        const rl = rateLimiter.check(ip, systemCfg.rateLimitPerMin);
         if (!rl.allowed) {
           return wrap(
             jsonResponse(
@@ -131,6 +130,8 @@ export function createApp(overrides: AppOverrides = {}) {
           kvStore,
           d1,
           session: auth.session,
+          auth,
+          liveRole: auth.role,
           ip,
           ua,
         });

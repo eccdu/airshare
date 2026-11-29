@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ContextMenu } from "../src/components/drive/ContextMenu";
 import { AuthProvider } from "../src/context/AuthContext";
 import { ThemeProvider } from "../src/context/ThemeContext";
 import { ToastProvider } from "../src/context/ToastContext";
+import { AdminDashboardPage } from "../src/pages/AdminDashboardPage";
 import { LoginPage } from "../src/pages/LoginPage";
 import type { DriveItem } from "../src/types/api";
 
@@ -126,5 +127,79 @@ describe("UI Login and RBAC ContextMenu rendering", () => {
 
     expect(screen.getByText("Restore")).toBeInTheDocument();
     expect(screen.queryByText("Delete forever")).not.toBeInTheDocument();
+  });
+
+  it("preserves trailing newlines and commas while editing Admin Access Control lists", async () => {
+    const mockAuth = {
+      api: {
+        getAdminStats: vi.fn().mockResolvedValue({
+          totalUsers: 2,
+          totalAdmins: 1,
+          storageUsedBytes: 1024,
+          totalFiles: 1,
+          totalFolders: 1,
+          uploadsToday: 0,
+          downloadsToday: 0,
+          mostActiveUsers: [],
+        }),
+        getAdminAuditLogs: vi.fn().mockResolvedValue({ logs: [], total: 0 }),
+        getAdminAccess: vi.fn().mockResolvedValue({
+          domainWhitelist: ["@econ.du.ac.bd"],
+          userWhitelist: ["inboxashikulislam@gmail.com"],
+          domainBlocklist: [],
+          userBlocklist: [],
+        }),
+        listAdmins: vi.fn().mockResolvedValue([]),
+        getAdminStorageConfig: vi.fn().mockResolvedValue({
+          provider: "google_drive",
+          accountEmail: "mail.airshare@gmail.com",
+          clientId: "",
+          hasClientSecret: true,
+          hasRefreshToken: true,
+          rootFolderId: "1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v",
+          allowedRootFolderName: "AirShare",
+          driveId: null,
+        }),
+        getAdminSystemConfig: vi.fn().mockResolvedValue({
+          apiPublicUrl: "https://api.eccdu.com",
+          allowedOrigins: ["https://eccdu.github.io"],
+          sessionDays: 90,
+          trashRetentionDays: 30,
+          uploadChunkBytes: 8388608,
+          rateLimitPerMin: 180,
+        }),
+        updateAdminAccess: vi.fn().mockResolvedValue({
+          domainWhitelist: ["@econ.du.ac.bd", "@eccdu.com"],
+          userWhitelist: ["inboxashikulislam@gmail.com"],
+          domainBlocklist: [],
+          userBlocklist: [],
+        }),
+      },
+      adminRole: "super_admin",
+      isAdminVerified: true,
+      clearAdminSession: vi.fn(),
+    };
+
+    const AuthCtxMod = await import("../src/context/AuthContext");
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue(mockAuth as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    render(
+      <ThemeProvider>
+        <ToastProvider>
+          <MemoryRouter>
+            <AdminDashboardPage />
+          </MemoryRouter>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const accessTab = await screen.findByRole("button", { name: "Whitelist & Blocklist" });
+    fireEvent.click(accessTab);
+
+    const textarea = await screen.findByLabelText(/Domain Whitelist/i);
+    await waitFor(() => expect((textarea as HTMLTextAreaElement).value).toBe("@econ.du.ac.bd"));
+
+    fireEvent.change(textarea, { target: { value: "@econ.du.ac.bd\n" } });
+    expect((textarea as HTMLTextAreaElement).value).toBe("@econ.du.ac.bd\n");
   });
 });

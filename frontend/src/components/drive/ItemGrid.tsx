@@ -29,17 +29,23 @@ function LazyThumbnail({ item, large }: { item: DriveItem; large: boolean }) {
       setSrc(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
     (async () => {
       try {
-        const ticket = await api.createStreamTicket(item.driveId);
-        if (!cancelled) setSrc(api.buildThumbnailUrl(item.driveId, ticket));
+        objectUrl = await api.fetchThumbnailBlobUrl(item.driveId, controller.signal);
+        if (!controller.signal.aborted) {
+          setSrc(objectUrl);
+        } else {
+          URL.revokeObjectURL(objectUrl);
+        }
       } catch {
         // fallback cleanly to icon
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [api, item.driveId, item.hasThumbnail, item.isFolder]);
 

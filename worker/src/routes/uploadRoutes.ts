@@ -136,13 +136,27 @@ export async function handleUploadRoutes(
     if (!body.driveId) return errorResponse(400, "Missing uploaded driveId");
     const { item } = await deps.rootGuard.assertInsideRoot(body.driveId);
 
+    if (item.mimeType === "application/vnd.google-apps.folder") {
+      return errorResponse(400, "Folders cannot be completed via file upload completion");
+    }
+
+    const driveOwner = item.appProperties.as_up?.trim().toLowerCase() || null;
+    if (deps.auth.role === "user") {
+      if (!driveOwner || driveOwner !== deps.auth.email) {
+        return errorResponse(
+          403,
+          "Permission denied: cannot claim ownership of pre-existing or another user's Drive file."
+        );
+      }
+    }
+
     const fallbackParent =
       !body.parentId || body.parentId === "root"
         ? storageCfg.rootFolderId
         : body.parentId;
     const indexed = mapStorageItemToIndexed(item, fallbackParent);
-    if (!indexed.uploadedBy) {
-      indexed.uploadedBy = deps.auth.email;
+    if (!indexed.uploadedBy && deps.auth.role !== "user") {
+      indexed.uploadedBy = driveOwner;
     }
 
     await deps.d1.upsertItems([indexed]);

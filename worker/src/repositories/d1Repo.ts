@@ -341,6 +341,41 @@ export class D1Repo {
     return collected;
   }
 
+  async listDescendantsAnyState(
+    folderId: string,
+    matchTrashedAt?: number | null
+  ): Promise<IndexedItem[]> {
+    const collected: IndexedItem[] = [];
+    const queue: string[] = [folderId];
+    const visited = new Set<string>([folderId]);
+
+    while (queue.length > 0) {
+      const batchIds = queue.splice(0, 25);
+      const placeholders = batchIds.map(() => "?").join(", ");
+      const res = await this.db
+        .prepare(`SELECT * FROM files_index WHERE parent_id IN (${placeholders})`)
+        .bind(...batchIds)
+        .all<RawFileRow>();
+
+      for (const row of res.results) {
+        const mapped = mapRow(row);
+        if (mapped.isFolder && !visited.has(mapped.driveId)) {
+          visited.add(mapped.driveId);
+          queue.push(mapped.driveId);
+        }
+        if (
+          matchTrashedAt === undefined ||
+          matchTrashedAt === null ||
+          mapped.trashedAt === matchTrashedAt
+        ) {
+          collected.push(mapped);
+        }
+      }
+    }
+
+    return collected;
+  }
+
   async hasMixedActiveDescendants(
     folderId: string,
     actorEmail: string

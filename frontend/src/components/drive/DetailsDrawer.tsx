@@ -26,17 +26,23 @@ export function DetailsDrawer({
       setThumbUrl(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
     (async () => {
       try {
-        const ticket = await api.createStreamTicket(item.driveId);
-        if (!cancelled) setThumbUrl(api.buildThumbnailUrl(item.driveId, ticket));
+        objectUrl = await api.fetchThumbnailBlobUrl(item.driveId, controller.signal);
+        if (!controller.signal.aborted) {
+          setThumbUrl(objectUrl);
+        } else {
+          URL.revokeObjectURL(objectUrl);
+        }
       } catch {
         // ignore
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [api, item]);
 

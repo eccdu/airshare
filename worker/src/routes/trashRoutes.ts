@@ -4,6 +4,7 @@ import {
   canSoftDeleteItem,
   isAdminRole,
 } from "../auth/rbac";
+import { resolveVerifiedItem } from "../drive/resolveItem";
 import { mapStorageItemToIndexed } from "../drive/syncEngine";
 import { errorResponse, jsonResponse, verifyOriginAndCsrf } from "../middleware/security";
 import type { SortField, SortOrder } from "../repositories/d1Repo";
@@ -28,9 +29,10 @@ export async function handleTrashRoutes(
       return errorResponse(403, "Cannot delete the AirShare root folder");
     }
 
-    await deps.rootGuard.assertInsideRoot(id);
-    const item = await deps.d1.getItemById(id, deps.auth.email);
-    if (!item) return errorResponse(404, "Item not found");
+    const item = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
+    if (item.isFolder && !isAdminRole(deps.auth.role)) {
+      await deps.syncEngine.deltaSync().catch(() => undefined);
+    }
 
     const check = await canSoftDeleteItem(item, deps.auth.email, deps.auth.role, deps.d1);
     if (!check.allowed) {
@@ -105,9 +107,8 @@ export async function handleTrashRoutes(
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
     const id = decodeURIComponent(restoreMatch[1]!);
-    await deps.rootGuard.assertInsideRoot(id);
-    const item = await deps.d1.getItemById(id, deps.auth.email);
-    if (!item || !item.isTrashed) {
+    const item = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
+    if (!item.isTrashed) {
       return errorResponse(404, "Trashed item not found");
     }
 
@@ -125,8 +126,17 @@ export async function handleTrashRoutes(
     indexed.trashedAt = null;
     indexed.uploadedBy = item.uploadedBy;
 
+    const idsToRestore = [id];
+    if (item.isFolder) {
+      const descendants = await deps.d1.listDescendantsAnyState(
+        id,
+        item.trashedAt ?? undefined
+      );
+      for (const d of descendants) idsToRestore.push(d.driveId);
+    }
+
     await deps.d1.upsertItems([indexed]);
-    await deps.d1.restoreFromTrash([id]);
+    await deps.d1.restoreFromTrash(idsToRestore);
     await deps.kvStore.bumpCacheVersion();
     await Promise.all([
       deps.d1.recordAuditLog({
@@ -167,12 +177,15 @@ export async function handleTrashRoutes(
       return errorResponse(403, "Cannot delete the AirShare root folder");
     }
 
-    await deps.rootGuard.assertInsideRoot(id);
-    const item = await deps.d1.getItemById(id, deps.auth.email);
-    if (!item) return errorResponse(404, "Item not found");
+    const item = await resolveVerifiedItem(id, deps.rootGuard, deps.d1, deps.auth.email);
+    const idsToDelete = [id];
+    if (item.isFolder) {
+      const descendants = await deps.d1.listDescendantsAnyState(id);
+      for (const d of descendants) idsToDelete.push(d.driveId);
+    }
 
     await deps.provider.deletePermanently(id);
-    await deps.d1.deletePermanently([id]);
+    await deps.d1.deletePermanently(idsToDelete);
     await deps.kvStore.bumpCacheVersion();
     await deps.d1.recordAuditLog({
       userEmail: deps.auth.email,

@@ -607,12 +607,16 @@ export function DriveWorkspace({
                   style={{ width: 28, height: 28 }}
                   title="Restore"
                   onClick={async () => {
-                    for (const it of selectedItems) {
-                      await api.restoreTrashItem(it.driveId);
+                    try {
+                      for (const it of selectedItems) {
+                        await api.restoreTrashItem(it.driveId);
+                      }
+                      pushToast("Restored selected item(s)", "success");
+                      clearSelection();
+                      void fetchItems(0, false);
+                    } catch (err) {
+                      pushToast(err instanceof Error ? err.message : "Restore failed", "error");
                     }
-                    pushToast("Restored selected item(s)", "success");
-                    clearSelection();
-                    void fetchItems(0, false);
                   }}
                 >
                   <RotateCcw size={15} />
@@ -624,12 +628,19 @@ export function DriveWorkspace({
                     style={{ width: 28, height: 28, color: "var(--as-danger)" }}
                     title="Delete forever"
                     onClick={async () => {
-                      for (const it of selectedItems) {
-                        await api.permanentDeleteItem(it.driveId);
+                      try {
+                        for (const it of selectedItems) {
+                          await api.permanentDeleteItem(it.driveId);
+                        }
+                        pushToast("Permanently deleted item(s)", "info");
+                        clearSelection();
+                        void fetchItems(0, false);
+                      } catch (err) {
+                        pushToast(
+                          err instanceof Error ? err.message : "Permanent delete failed",
+                          "error"
+                        );
                       }
-                      pushToast("Permanently deleted item(s)", "info");
-                      clearSelection();
-                      void fetchItems(0, false);
                     }}
                   >
                     <Trash2 size={15} />
@@ -676,17 +687,19 @@ export function DriveWorkspace({
                 >
                   <FolderInput size={15} />
                 </button>
-                {selectedItems.length === 1 && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 28, height: 28 }}
-                    title="Share"
-                    onClick={() => setShareTarget(selectedItems[0]!)}
-                  >
-                    <Share2 size={15} />
-                  </button>
-                )}
+                {selectedItems.length === 1 &&
+                  (canUserMutateItem(selectedItems[0]!, user?.email, user?.role) ||
+                    Boolean(selectedItems[0]!.publicShareLink)) && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 28, height: 28 }}
+                      title="Share"
+                      onClick={() => setShareTarget(selectedItems[0]!)}
+                    >
+                      <Share2 size={15} />
+                    </button>
+                  )}
                 <button
                   type="button"
                   className="icon-btn"

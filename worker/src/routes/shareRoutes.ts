@@ -1,5 +1,6 @@
 import { randomToken } from "../auth/crypto";
 import { canMutateItem } from "../auth/rbac";
+import { resolveVerifiedItem } from "../drive/resolveItem";
 import { errorResponse, jsonResponse, verifyOriginAndCsrf } from "../middleware/security";
 import type { AuthedRouteDeps } from "./driveRoutes";
 
@@ -18,9 +19,12 @@ export async function handleShareRoutes(
     const body = (await request.json().catch(() => ({}))) as { driveId?: string };
     if (!body.driveId) return errorResponse(400, "Missing driveId");
 
-    await deps.rootGuard.assertInsideRoot(body.driveId);
-    const item = await deps.d1.getItemById(body.driveId, deps.auth.email);
-    if (!item) return errorResponse(404, "Item not found");
+    const item = await resolveVerifiedItem(
+      body.driveId,
+      deps.rootGuard,
+      deps.d1,
+      deps.auth.email
+    );
 
     if (!canMutateItem(item, deps.auth.email, deps.auth.role)) {
       return errorResponse(
@@ -69,9 +73,12 @@ export async function handleShareRoutes(
     if (!csrf.ok) return errorResponse(403, csrf.reason || "CSRF validation failed");
 
     const driveId = decodeURIComponent(revokeMatch[1]!);
-    await deps.rootGuard.assertInsideRoot(driveId);
-    const item = await deps.d1.getItemById(driveId, deps.auth.email);
-    if (!item) return errorResponse(404, "Item not found");
+    const item = await resolveVerifiedItem(
+      driveId,
+      deps.rootGuard,
+      deps.d1,
+      deps.auth.email
+    );
 
     if (!canMutateItem(item, deps.auth.email, deps.auth.role)) {
       return errorResponse(

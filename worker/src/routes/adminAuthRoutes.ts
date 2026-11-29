@@ -3,13 +3,14 @@ import { signJwt, verifyPassword } from "../auth/crypto";
 import { isAdminRole } from "../auth/rbac";
 import {
   authenticateAdminSession,
+  type AuthenticatedContext,
   errorResponse,
   jsonResponse,
   verifyOriginAndCsrf,
 } from "../middleware/security";
 import type { D1Repo } from "../repositories/d1Repo";
 import type { KvStore } from "../repositories/kvStore";
-import type { SessionRecord } from "../types/domain";
+import type { SessionRecord, UserRole } from "../types/domain";
 import type { Env } from "../types/env";
 
 export interface AdminAuthRouteDeps {
@@ -17,6 +18,8 @@ export interface AdminAuthRouteDeps {
   kvStore: KvStore;
   d1: D1Repo;
   session: SessionRecord;
+  auth?: AuthenticatedContext;
+  liveRole?: UserRole;
   ip: string;
   ua: string;
 }
@@ -134,28 +137,29 @@ export async function handleAdminAuthRoutes(
       return errorResponse(403, csrfCheck.reason || "CSRF validation failed");
     }
 
+    const liveAuth: AuthenticatedContext = deps.auth ?? {
+      sid: deps.session.sid,
+      email: normalizeEmail(deps.session.email),
+      name: deps.session.name,
+      avatarUrl: deps.session.avatarUrl,
+      role: deps.liveRole ?? (await deps.kvStore.resolveUserRole(deps.session.email)),
+      session: deps.session,
+      claims: {
+        sub: deps.session.email,
+        name: deps.session.name,
+        avatarUrl: deps.session.avatarUrl,
+        role: deps.liveRole ?? deps.session.role,
+        sid: deps.session.sid,
+        scope: "session",
+        iat: 0,
+        exp: 0,
+      },
+    };
     const adminCheck = await authenticateAdminSession(
       request,
       deps.env,
       deps.kvStore,
-      {
-        sid: deps.session.sid,
-        email: normalizeEmail(deps.session.email),
-        name: deps.session.name,
-        avatarUrl: deps.session.avatarUrl,
-        role: deps.session.role,
-        session: deps.session,
-        claims: {
-          sub: deps.session.email,
-          name: deps.session.name,
-          avatarUrl: deps.session.avatarUrl,
-          role: deps.session.role,
-          sid: deps.session.sid,
-          scope: "session",
-          iat: 0,
-          exp: 0,
-        },
-      }
+      liveAuth
     );
     if (!adminCheck.ok) return adminCheck.response;
 

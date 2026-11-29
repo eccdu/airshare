@@ -412,6 +412,13 @@ export async function handleAdminStorageOAuthCallback(
 ): Promise<Response> {
   const url = new URL(request.url);
   const frontendUrl = (deps.env.FRONTEND_URL || "https://eccdu.github.io/airshare").replace(/\/$/, "");
+  const oauthErr = url.searchParams.get("error");
+  if (oauthErr) {
+    return Response.redirect(
+      `${frontendUrl}/#/admin?drive_error=${encodeURIComponent(oauthErr)}`,
+      302
+    );
+  }
   const state = url.searchParams.get("state") || "";
   const code = url.searchParams.get("code") || "";
   const pkce = await deps.kvStore.consumePkceState(state);

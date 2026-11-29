@@ -1,12 +1,12 @@
-import { useState } from "react";
-import { HashRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { AdminLoginModal } from "./components/admin/AdminLoginModal";
 import { DriveWorkspace } from "./components/drive/DriveWorkspace";
 import { PreviewModal } from "./components/preview/PreviewModal";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ClipboardProvider } from "./context/ClipboardContext";
 import { ThemeProvider } from "./context/ThemeContext";
-import { ToastProvider } from "./context/ToastContext";
+import { ToastProvider, useToast } from "./context/ToastContext";
 import { TransferProvider } from "./context/TransferContext";
 import { ActivityPage } from "./pages/ActivityPage";
 import { AdminDashboardPage } from "./pages/AdminDashboardPage";
@@ -16,9 +16,35 @@ import type { DriveItem } from "./types/api";
 
 function ProtectedRoutes() {
   const { user, loading, isAdminVerified } = useAuth();
+  const { pushToast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const [previewItem, setPreviewItem] = useState<DriveItem | null>(null);
   const [adminLoginOpen, setAdminLoginOpen] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const connected = params.get("drive_connected");
+    const driveErr = params.get("drive_error");
+    if (!connected && !driveErr) return;
+
+    if (window.opener && window.opener !== window) {
+      window.opener.postMessage(
+        connected
+          ? { type: "airshare_drive_connected" }
+          : { type: "airshare_drive_error", error: driveErr },
+        window.location.origin
+      );
+      window.close();
+      return;
+    }
+
+    if (connected) {
+      pushToast("Google Drive storage account connected. Unlock Admin Panel to verify.", "success");
+    } else if (driveErr) {
+      pushToast(`Drive OAuth failed: ${driveErr}`, "error");
+    }
+  }, [location.search, pushToast]);
 
   if (loading) {
     return (

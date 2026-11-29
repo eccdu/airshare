@@ -364,37 +364,5 @@ export async function handleAuthRoutes(
     });
   }
 
-  if (path === "/api/auth/stream-ticket" && request.method === "POST") {
-    const auth = await authenticateRequest(request, deps.env, deps.kvStore);
-    if (!auth) return errorResponse(401, "Unauthorized");
-
-    const csrfCheck = verifyOriginAndCsrf(request, systemCfg, auth.session);
-    if (!csrfCheck.ok) {
-      return errorResponse(403, csrfCheck.reason || "CSRF validation failed");
-    }
-
-    const body = (await request.json().catch(() => ({}))) as { driveId?: string };
-    if (!body.driveId) {
-      return errorResponse(400, "Missing driveId");
-    }
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const ticket = await signJwt(
-      {
-        sub: auth.email,
-        name: auth.name,
-        avatarUrl: auth.avatarUrl,
-        role: auth.role,
-        sid: auth.sid,
-        scope: "stream",
-        targetId: body.driveId,
-        iat: nowSec,
-        exp: nowSec + 300,
-      },
-      deps.env.JWT_SECRET
-    );
-    return jsonResponse({ ticket, expiresIn: 300 });
-  }
-
   return null;
 }
