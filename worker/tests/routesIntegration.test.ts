@@ -15,7 +15,7 @@ function createTestEnv(kv: KVNamespace, db: D1Database): Env {
   return {
     AIRSHARE_KV: kv,
     AIRSHARE_DB: db,
-    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    DEFAULT_API_PUBLIC_URL: "https://airshare-api.example.workers.dev",
     FRONTEND_URL: "https://eccdu.github.io/airshare",
     ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
     DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",
@@ -281,7 +281,7 @@ describe("Worker API integration routes", () => {
 
     // 1. Conflict check without policy -> 409 with canOverwrite=false since Bob owns it
     const conflictRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/uploads/session", {
+      new Request("https://airshare-api.example.workers.dev/api/uploads/session", {
         method: "POST",
         headers: aliceHeaders,
         body: JSON.stringify({
@@ -299,7 +299,7 @@ describe("Worker API integration routes", () => {
 
     // 2. Alice attempting overwrite on Bob's file -> 403
     const forbiddenOverwrite = await app.fetch(
-      new Request("https://api.eccdu.com/api/uploads/session", {
+      new Request("https://airshare-api.example.workers.dev/api/uploads/session", {
         method: "POST",
         headers: aliceHeaders,
         body: JSON.stringify({
@@ -316,7 +316,7 @@ describe("Worker API integration routes", () => {
 
     // 3. Alice keeping both -> succeeds with unique name and appProperties.as_up = alice
     const keepBothRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/uploads/session", {
+      new Request("https://airshare-api.example.workers.dev/api/uploads/session", {
         method: "POST",
         headers: aliceHeaders,
         body: JSON.stringify({
@@ -411,7 +411,7 @@ describe("Worker API integration routes", () => {
 
     const aliceHeaders = await createAuthedHeaders(kvStore, env, "alice@econ.du.ac.bd", "user");
     const permDelRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/trash/old_trash/permanent", {
+      new Request("https://airshare-api.example.workers.dev/api/trash/old_trash/permanent", {
         method: "DELETE",
         headers: aliceHeaders,
       }),
@@ -504,7 +504,7 @@ describe("Worker API integration routes", () => {
 
     const userHeaders = await createAuthedHeaders(kvStore, env, "alice@econ.du.ac.bd", "user");
     const streamRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/files/vid_1/stream", {
+      new Request("https://airshare-api.example.workers.dev/api/files/vid_1/stream", {
         headers: {
           ...userHeaders,
           Range: "bytes=0-3",
@@ -519,7 +519,7 @@ describe("Worker API integration routes", () => {
     // Super Admin login and admin management checks
     const superHeaders = await createAuthedHeaders(kvStore, env, "inboxashikulislam@gmail.com", "super_admin");
     const adminAuthRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/auth/login", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/auth/login", {
         method: "POST",
         headers: superHeaders,
         body: JSON.stringify({
@@ -533,7 +533,7 @@ describe("Worker API integration routes", () => {
 
     // Attempt to delete Super Admin -> 403
     const delSuperRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/admins/inboxashikulislam@gmail.com", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/admins/inboxashikulislam@gmail.com", {
         method: "DELETE",
         headers: { ...superHeaders, "X-Admin-Token": adminToken },
       }),
@@ -656,14 +656,14 @@ describe("Worker API integration routes", () => {
     const aliceHeaders = await createAuthedHeaders(kvStore, env, "alice@econ.du.ac.bd", "user");
 
     // Pre-existing file cannot be renamed, moved, shared, or deleted by regular user
-    expect((await app.fetch(new Request("https://api.eccdu.com/api/items/pre_existing/rename", { method: "PATCH", headers: aliceHeaders, body: JSON.stringify({ name: "Hack.pdf" }) }), env)).status).toBe(403);
-    expect((await app.fetch(new Request("https://api.eccdu.com/api/items/pre_existing/move", { method: "PATCH", headers: aliceHeaders, body: JSON.stringify({ targetParentId: ROOT_ID }) }), env)).status).toBe(403);
-    expect((await app.fetch(new Request("https://api.eccdu.com/api/shares", { method: "POST", headers: aliceHeaders, body: JSON.stringify({ driveId: "pre_existing" }) }), env)).status).toBe(403);
-    expect((await app.fetch(new Request("https://api.eccdu.com/api/items/pre_existing", { method: "DELETE", headers: aliceHeaders }), env)).status).toBe(403);
+    expect((await app.fetch(new Request("https://airshare-api.example.workers.dev/api/items/pre_existing/rename", { method: "PATCH", headers: aliceHeaders, body: JSON.stringify({ name: "Hack.pdf" }) }), env)).status).toBe(403);
+    expect((await app.fetch(new Request("https://airshare-api.example.workers.dev/api/items/pre_existing/move", { method: "PATCH", headers: aliceHeaders, body: JSON.stringify({ targetParentId: ROOT_ID }) }), env)).status).toBe(403);
+    expect((await app.fetch(new Request("https://airshare-api.example.workers.dev/api/shares", { method: "POST", headers: aliceHeaders, body: JSON.stringify({ driveId: "pre_existing" }) }), env)).status).toBe(403);
+    expect((await app.fetch(new Request("https://airshare-api.example.workers.dev/api/items/pre_existing", { method: "DELETE", headers: aliceHeaders }), env)).status).toBe(403);
 
     // Copy IS allowed and gives Alice ownership of the copy
     const copyRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/items/pre_existing/copy", {
+      new Request("https://airshare-api.example.workers.dev/api/items/pre_existing/copy", {
         method: "POST",
         headers: aliceHeaders,
         body: JSON.stringify({ targetParentId: ROOT_ID }),
@@ -676,7 +676,7 @@ describe("Worker API integration routes", () => {
 
     // Alice can create public Google Drive share link on her own copy
     const shareRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/shares", {
+      new Request("https://airshare-api.example.workers.dev/api/shares", {
         method: "POST",
         headers: aliceHeaders,
         body: JSON.stringify({ driveId: copied.item.driveId }),
@@ -689,7 +689,7 @@ describe("Worker API integration routes", () => {
 
     // Alice cannot delete her folder while it contains pre_existing active file -> 409
     const folderDelRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/items/dir_alice", {
+      new Request("https://airshare-api.example.workers.dev/api/items/dir_alice", {
         method: "DELETE",
         headers: aliceHeaders,
       }),

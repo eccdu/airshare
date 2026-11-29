@@ -53,7 +53,7 @@ describe("ApiClient auth refresh & CSRF fallback", () => {
     });
 
     const client = new ApiClient({
-      baseUrl: "https://api.eccdu.com",
+      baseUrl: "https://airshare-api.example.workers.dev",
       fetchFn: fetchMock as unknown as typeof fetch,
       getAuth: () => tokens,
       setAuth: (next) => {

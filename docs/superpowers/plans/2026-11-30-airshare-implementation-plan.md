@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build AirShare from scratch for `https://eccdu.github.io/airshare`: a Google Drive Web–faithful React + TypeScript + Vite SPA backed by a configurable Cloudflare Worker (`https://api.eccdu.com`), KV, D1, Edge Cache, and Google Drive API storage strictly isolated to the `AirShare` folder.
+**Goal:** Build AirShare from scratch for `https://eccdu.github.io/airshare`: a Google Drive Web–faithful React + TypeScript + Vite SPA backed by a configurable Cloudflare Worker (`*.workers.dev` or optional custom domain), KV, D1, Edge Cache, and Google Drive API storage strictly isolated to the `AirShare` folder.
 
 **Architecture:** All file and folder operations go through a `StorageProvider` abstraction (`GoogleDriveStorageProvider` passing `supportsAllDrives`, `includeItemsFromAllDrives`, `driveId`, and `corpora`) using immutable Google Drive File IDs (`drive_id`) as permanent identity and dynamically computing display breadcrumbs. The browser uploads chunks directly to Worker-brokered Google Drive resumable upload URIs, while Cloudflare KV holds config/sessions/allowlists, D1 holds searchable index/stars/shares/activity/audit logs/stats, and `caches.default` caches thumbnails, listings, search responses, and HTTP 206 media ranges.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - **Target Frontend URL:** `https://eccdu.github.io/airshare` (`base: "/airshare/"`)
-- **Configurable API URL:** Default `https://api.eccdu.com`, configurable via `VITE_API_BASE_URL` and KV `config:system.apiPublicUrl` (no hardcoded URLs).
+- **Configurable API URL:** `VITE_API_BASE_URL` and KV `config:system.apiPublicUrl` (defaults to `*.workers.dev` / auto-detected origin or optional custom domain; `@eccdu.com` is an auth email domain only).
 - **Theme & Branding:** Material Design 3 with Primary `#005A7E`, Secondary `#000000` & `#FFFFFF`, Light/Dark/System themes, calm neutral surfaces (no gradients/glows/emoji badges), preserving existing `frontend/public/` logo/PWA icon assets, footer `© 2026 Ashikul Islam Khan | Khan Inc. All rights reserved.`
 - **Storage Provider Configuration:** Configurable via Admin Dashboard/KV; defaults to Google account `mail.airshare@gmail.com`, Root Folder `AirShare`, Folder ID `1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v`, optional `driveId`.
 - **Immutable Identity & Shared Drive Readiness:** Every internal operation uses Google Drive `drive_id` (never path/name); display paths are built dynamically; all Drive calls go through `StorageProvider` passing `supportsAllDrives`, `includeItemsFromAllDrives`, `driveId`, and `corpora`.

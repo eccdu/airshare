@@ -2,11 +2,16 @@ name = "airshare-api"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
-# Attach your Cloudflare-zoned custom domain in Cloudflare Dashboard or routes below:
-# routes = [{ pattern = "api.eccdu.com/*", zone_name = "eccdu.com" }]
+# By default, deploys to your Cloudflare Workers subdomain:
+#   https://airshare-api.<your-workers-subdomain>.workers.dev
+# Note: `@eccdu.com` and `@econ.du.ac.bd` are user login email whitelist domains only.
+# Optional: if you later supply a custom domain you control on Cloudflare, attach it here:
+# routes = [{ pattern = "api.yourdomain.com", custom_domain = true }]
 
 [vars]
-DEFAULT_API_PUBLIC_URL = "https://api.eccdu.com"
+# Leave blank to auto-detect from incoming Worker origin on first request, or set explicitly
+# to your deployed `https://airshare-api.<your-workers-subdomain>.workers.dev` (or custom domain):
+DEFAULT_API_PUBLIC_URL = ""
 FRONTEND_URL = "https://eccdu.github.io/airshare"
 ALLOWED_ORIGINS = "https://eccdu.github.io,http://localhost:5173,http://127.0.0.1:5173"
 DEFAULT_DRIVE_ACCOUNT_EMAIL = "mail.airshare@gmail.com"

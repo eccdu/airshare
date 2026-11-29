@@ -16,7 +16,7 @@ function createTestEnv(kv: KVNamespace, db: D1Database, driveId?: string): Env {
   return {
     AIRSHARE_KV: kv,
     AIRSHARE_DB: db,
-    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    DEFAULT_API_PUBLIC_URL: "https://airshare-api.example.workers.dev",
     FRONTEND_URL: "https://eccdu.github.io/airshare",
     ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
     DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",

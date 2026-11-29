@@ -47,7 +47,8 @@ export function createApp(overrides: AppOverrides = {}) {
     ): Promise<Response> {
       const kvStore = new KvStore(env);
       const d1 = new D1Repo(env.AIRSHARE_DB);
-      const systemCfg = await kvStore.getSystemConfig();
+      const url = new URL(request.url);
+      const systemCfg = await kvStore.getSystemConfig(url.origin);
       const requestOrigin = request.headers.get("Origin");
       const { ip, ua } = getClientMeta(request);
 
@@ -63,7 +64,6 @@ export function createApp(overrides: AppOverrides = {}) {
         applyCorsAndSecurityHeaders(res, requestOrigin, systemCfg);
 
       try {
-        const url = new URL(request.url);
         const path = url.pathname;
 
         // Health endpoint

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "../src/api/client";
+import { ApiClient, ApiError } from "../src/api/client";
 import * as uploaderMod from "../src/api/resumableUploader";
 import { MoveModal } from "../src/components/drive/MoveModal";
 import { ItemList } from "../src/components/drive/ItemList";
@@ -27,9 +27,9 @@ describe("Stabilization pass frontend guarantees", () => {
     render(
       <ThemeProvider>
         <ToastProvider>
-          <TextCodeViewer url="https://api.eccdu.com/api/files/f1/stream" isMarkdown={false} />
-          <ZipViewer url="https://api.eccdu.com/api/files/f2/stream" />
-          <ImageSvgViewer url="https://api.eccdu.com/api/files/f3/stream" name="diagram.svg" isSvg={true} />
+          <TextCodeViewer url="https://airshare-api.example.workers.dev/api/files/f1/stream" isMarkdown={false} />
+          <ZipViewer url="https://airshare-api.example.workers.dev/api/files/f2/stream" />
+          <ImageSvgViewer url="https://airshare-api.example.workers.dev/api/files/f3/stream" name="diagram.svg" isSvg={true} />
         </ToastProvider>
       </ThemeProvider>
     );
@@ -165,7 +165,7 @@ describe("Stabilization pass frontend guarantees", () => {
   it("exposes uploadChunkBytes in System Settings and self-service password change in Admin Dashboard", async () => {
     const changeOwnPassword = vi.fn().mockResolvedValue(undefined);
     const updateSystem = vi.fn().mockResolvedValue({
-      apiPublicUrl: "https://api.eccdu.com",
+      apiPublicUrl: "https://airshare-api.example.workers.dev",
       allowedOrigins: ["https://eccdu.github.io"],
       sessionDays: 90,
       trashRetentionDays: 30,
@@ -205,7 +205,7 @@ describe("Stabilization pass frontend guarantees", () => {
           driveId: null,
         }),
         getAdminSystemConfig: vi.fn().mockResolvedValue({
-          apiPublicUrl: "https://api.eccdu.com",
+          apiPublicUrl: "https://airshare-api.example.workers.dev",
           allowedOrigins: ["https://eccdu.github.io"],
           sessionDays: 90,
           trashRetentionDays: 30,
@@ -350,5 +350,20 @@ describe("Stabilization pass frontend guarantees", () => {
     });
 
     uploadSpy.mockRestore();
+  });
+
+  it("does not perform network requests when ApiClient baseUrl is unconfigured", async () => {
+    const fetchSpy = vi.fn();
+    const client = new ApiClient({
+      baseUrl: "",
+      fetchFn: fetchSpy as unknown as typeof fetch,
+      getAuth: () => ({ accessToken: null, refreshToken: null, csrfToken: null }),
+      setAuth: vi.fn(),
+      clearAuth: vi.fn(),
+    });
+
+    expect(client.isConfigured()).toBe(false);
+    expect(await client.refreshSession()).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

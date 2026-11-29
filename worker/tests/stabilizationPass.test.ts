@@ -14,7 +14,7 @@ function createTestEnv(kv: KVNamespace, db: D1Database): Env {
   return {
     AIRSHARE_KV: kv,
     AIRSHARE_DB: db,
-    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    DEFAULT_API_PUBLIC_URL: "https://airshare-api.example.workers.dev",
     FRONTEND_URL: "https://eccdu.github.io/airshare",
     ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
     DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",
@@ -104,13 +104,13 @@ describe("Stabilization pass backend guarantees", () => {
     });
 
     const badFolder = await app.fetch(
-      new Request("https://api.eccdu.com/api/folders/%E0%A4%A/children", { headers }),
+      new Request("https://airshare-api.example.workers.dev/api/folders/%E0%A4%A/children", { headers }),
       env
     );
     expect(badFolder.status).toBe(400);
 
     const badFile = await app.fetch(
-      new Request("https://api.eccdu.com/api/files/%ZZ", { headers }),
+      new Request("https://airshare-api.example.workers.dev/api/files/%ZZ", { headers }),
       env
     );
     expect(badFile.status).toBe(400);
@@ -153,7 +153,7 @@ describe("Stabilization pass backend guarantees", () => {
 
     for (const invalidSize of [-1, -500, "not-a-number", 12.5, null]) {
       const res = await app.fetch(
-        new Request("https://api.eccdu.com/api/uploads/session", {
+        new Request("https://airshare-api.example.workers.dev/api/uploads/session", {
           method: "POST",
           headers,
           body: JSON.stringify({
@@ -208,7 +208,7 @@ describe("Stabilization pass backend guarantees", () => {
     const headers = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
 
     const res = await app.fetch(
-      new Request("https://api.eccdu.com/api/folders/empty_sub/children", { headers }),
+      new Request("https://airshare-api.example.workers.dev/api/folders/empty_sub/children", { headers }),
       env
     );
     expect(res.status).toBe(200);
@@ -242,5 +242,25 @@ describe("Stabilization pass backend guarantees", () => {
       offset: 0,
     });
     expect(res.items.map((i) => i.driveId)).toEqual(["deep_target"]);
+  });
+
+  it("auto-detects Workers URL origin when DEFAULT_API_PUBLIC_URL is blank", async () => {
+    const kv = createMockKv();
+    const { db } = createMockD1();
+    const env = { ...createTestEnv(kv, db), DEFAULT_API_PUBLIC_URL: "" };
+    const app = createApp({
+      createProvider: () => ({} as StorageProvider),
+      cache: createMockCache(),
+    });
+
+    const health = await app.fetch(
+      new Request("https://airshare-api.my-sub.workers.dev/health"),
+      env
+    );
+    expect(health.status).toBe(200);
+
+    const kvStore = new KvStore(env);
+    const sys = await kvStore.getSystemConfig();
+    expect(sys.apiPublicUrl).toBe("https://airshare-api.my-sub.workers.dev");
   });
 });

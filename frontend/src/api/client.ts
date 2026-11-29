@@ -41,8 +41,15 @@ export function getConfiguredApiBaseUrl(): string {
   } catch {
     // ignore storage errors
   }
-  const envBase = import.meta.env.VITE_API_BASE_URL as string | undefined;
-  return (envBase?.trim() || "https://api.eccdu.com").replace(/\/$/, "");
+  const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+  if (envBase) return envBase.replace(/\/$/, "");
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "localhost" || host === "127.0.0.1") {
+      return "http://127.0.0.1:8787";
+    }
+  }
+  return "";
 }
 
 export interface ApiClientOptions {
@@ -60,8 +67,12 @@ export class ApiClient {
   private refreshPromise: Promise<boolean> | null = null;
 
   constructor(private readonly opts: ApiClientOptions) {
-    this.baseUrl = (opts.baseUrl || getConfiguredApiBaseUrl()).replace(/\/$/, "");
+    this.baseUrl = (opts.baseUrl ?? getConfiguredApiBaseUrl()).replace(/\/$/, "");
     this.fetchFn = opts.fetchFn ?? fetch.bind(globalThis);
+  }
+
+  isConfigured(): boolean {
+    return Boolean(this.baseUrl);
   }
 
   getApiBaseUrl(): string {
@@ -69,6 +80,7 @@ export class ApiClient {
   }
 
   buildGoogleLoginUrl(rememberMe: boolean): string {
+    if (!this.baseUrl) return "#";
     return `${this.baseUrl}/api/auth/google/start?rememberMe=${rememberMe ? "true" : "false"}`;
   }
 
@@ -89,6 +101,7 @@ export class ApiClient {
   }
 
   async refreshSession(): Promise<boolean> {
+    if (!this.baseUrl) return false;
     if (this.refreshPromise) return this.refreshPromise;
 
     this.refreshPromise = (async () => {
@@ -554,6 +567,9 @@ export class ApiClient {
     path: string,
     init: RequestInit & { admin?: boolean; skipAuth?: boolean }
   ): Promise<Response> {
+    if (!this.baseUrl) {
+      throw new ApiError(503, "Backend Worker URL is not configured (set VITE_API_BASE_URL)");
+    }
     const auth = this.opts.getAuth();
     const headers = new Headers(init.headers);
     if (!headers.has("Content-Type") && init.body) {

@@ -161,7 +161,7 @@ describe("UI Login and RBAC ContextMenu rendering", () => {
           driveId: null,
         }),
         getAdminSystemConfig: vi.fn().mockResolvedValue({
-          apiPublicUrl: "https://api.eccdu.com",
+          apiPublicUrl: "https://airshare-api.example.workers.dev",
           allowedOrigins: ["https://eccdu.github.io"],
           sessionDays: 90,
           trashRetentionDays: 30,

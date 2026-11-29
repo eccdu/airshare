@@ -42,7 +42,7 @@ function createMockEnv(kv: KVNamespace): Env {
   return {
     AIRSHARE_KV: kv,
     AIRSHARE_DB: {} as D1Database,
-    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    DEFAULT_API_PUBLIC_URL: "https://airshare-api.example.workers.dev",
     FRONTEND_URL: "https://eccdu.github.io/airshare",
     ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
     DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",

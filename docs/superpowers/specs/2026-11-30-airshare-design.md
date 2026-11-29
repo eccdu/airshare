@@ -1,10 +1,10 @@
 # AirShare — System Architecture & Product Design Specification
 
 **Target Frontend URL:** `https://eccdu.github.io/airshare`  
-**Target API Base URL:** Configurable (`VITE_API_BASE_URL`, default `https://api.eccdu.com`)  
+**Target API Base URL:** Configurable (`VITE_API_BASE_URL`, default Cloudflare Workers `*.workers.dev` URL or optional user-owned custom domain; note `@eccdu.com` is an allowed login email domain only)  
 **Repository Target:** `github.com/eccdu/airshare` (replacing legacy local v3.0 files in `scratch/airshare` while preserving existing branding assets in `frontend/public/`)  
 **Date:** 2026-11-30  
-**Selected Architecture:** Approach 3 — Direct-Drive Overlay + Cloudflare Worker (Custom Domain) + KV + D1 + Cache
+**Selected Architecture:** Approach 3 — Direct-Drive Overlay + Cloudflare Worker (`*.workers.dev` or optional Custom Domain) + KV + D1 + Cache
 
 ---
 
@@ -21,7 +21,7 @@ AirShare delivers an institutional/team cloud drive experience visually and func
 - **Immutable Drive File ID Identity:** Every internal reference, route (`/drive/:folderId`), operation (rename, move, preview, version history, sharing, trash, restore), D1 row, star bookmark, audit record, and breadcrumb step identifies files and folders strictly by immutable Google Drive `drive_id`—never by path or name. Display paths are resolved dynamically by walking `parent_id` chains so renames and moves never break references.
 - **Shared-Drive-Ready Storage Abstraction:** All storage operations flow through an explicit `StorageProvider` interface implemented by `GoogleDriveStorageProvider`, passing `driveId`, `supportsAllDrives`, `includeItemsFromAllDrives`, and `corpora` consistently so migrating from a personal Google Drive account (`mail.airshare@gmail.com`) to a Google Shared Drive requires only a configuration update.
 - **Strict Root Isolation:** Every read, search, upload, move, rename, copy, preview, share, trash, and restore operation verifies ancestry inside the configured `AirShare` root folder (`1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v`). Access outside that tree is denied fail-closed.
-- **Zero-Proxy Large Uploads & Edge-Cached Range Streaming:** Browser uploads chunks directly to Google Drive resumable upload session URIs created by the Worker; video/audio playback streams through the custom-domain Worker (`api.eccdu.com`) with HTTP `206 Partial Content` byte-range forwarding and native `caches.default` Edge caching.
+- **Zero-Proxy Large Uploads & Edge-Cached Range Streaming:** Browser uploads chunks directly to Google Drive resumable upload session URIs created by the Worker; video/audio playback streams through the configurable Worker (`*.workers.dev` by default, or optional custom domain) with HTTP `206 Partial Content` byte-range forwarding and native `caches.default` support when routed on a Cloudflare-zoned custom domain.
 - **Configurable Storage & Access Control:** Storage credentials (Google OAuth Client/Secret/Refresh Token, Root Folder ID, Allowed Root Folder Name, optional Shared Drive ID), domain/user allowlists, overriding blocklists, admin accounts, and system settings live in Cloudflare KV and are editable at runtime from the Super Admin Dashboard.
 - **Strict RBAC & Full Observability:** Regular users have full control only over their own uploads (minus permanent delete) and strictly read-only + copy access to other users' or pre-existing Drive files; every auth, file, and admin event writes audit records and analytics to Cloudflare D1.
 
@@ -40,7 +40,7 @@ AirShare delivers an institutional/team cloud drive experience visually and func
 
 ## 3. Platform Constraints & Architectural Trade-Offs
 
-1. **Custom Domain Hosting (`api.eccdu.com`, configurable):** Hosting the Worker behind a Cloudflare-zoned custom domain (`https://api.eccdu.com`, configurable via environment variables) enables native `caches.default` Edge Cache behavior, clean API URLs, and straightforward future migration. Because `eccdu.github.io` and `api.eccdu.com` are still distinct top-level domains, auth sets `HttpOnly; Secure; SameSite=None` refresh cookies **plus** a short-lived signed JWT (`Authorization: Bearer`) and KV-backed rotating refresh token + CSRF double-submit header fallback over HTTPS if any browser blocks third-party cookies.
+1. **Configurable Worker Hosting (`*.workers.dev` or Optional Custom Domain):** The Worker deploys on Cloudflare's `*.workers.dev` domain by default (and supports attaching a custom domain later if provided). Note `caches.default` acts as a safe pass-through on `*.workers.dev` and activates full edge caching when a Cloudflare-zoned custom domain is attached. Because GitHub Pages (`eccdu.github.io`) and the Worker host are distinct origins, auth sets `HttpOnly; Secure; SameSite=None` refresh cookies **plus** a short-lived signed JWT (`Authorization: Bearer`) and KV-backed rotating refresh token + CSRF double-submit header fallback over HTTPS if any browser blocks third-party cookies.
 2. **Cloudflare Free Tier Limits:** Workers free tier restricts CPU time per request (10 ms CPU; network I/O wait is excluded) and KV writes (1,000/day). Using **KV** strictly for configuration/sessions/allowlists/tokens and **D1** (100k writes/day free) for search indexing, audit logs, activity feed, and statistics avoids quota exhaustion.
 3. **Google Drive `appProperties` Limits:** Drive caps each `appProperties` entry at 124 bytes (key + value UTF-8) and 100 entries per file. Per-file metadata uses compact keys (`as_up`, `as_tb`, `as_ta`) while full searchable metadata and per-user stars live in D1.
 4. **Google Drive CORS on Resumable Uploads:** Google Drive resumable upload session URIs lock CORS permissions to the `Origin` header sent when initiating the session. The Worker validates the browser `Origin` against configurable allowed origins (`https://eccdu.github.io`, `http://localhost:5173`) and forwards it to Drive when creating the upload session.
@@ -66,8 +66,8 @@ AirShare delivers an institutional/team cloud drive experience visually and func
                     | HTTPS + JWT + CSRF        | Direct Chunk PUT
                     v                           | (Content-Range)
 +-------------------------------------------+   |
-|  Cloudflare Worker (Configurable Domain)  |   |
-|  Default: https://api.eccdu.com           |   |
+|  Cloudflare Worker (Configurable URL)      |   |
+|  *.workers.dev or optional custom domain  |   |
 |  - Google OAuth 2.0 PKCE + JWT/Refresh    |   |
 |  - Strict RBAC & Root Folder Guard        |   |
 |  - Drive Resumable Session Broker         |   |
@@ -174,7 +174,7 @@ Every file/folder created through AirShare stores compact `appProperties`:
 All Drive API writes authenticate as the configured storage account (`mail.airshare@gmail.com`), ensuring Drive ownership always remains with the storage account.
 
 ### 7.4 Cloudflare Cache (`caches.default`)
-Because the Worker runs on a Cloudflare-zoned custom domain (`api.eccdu.com`), `caches.default` works natively:
+When running behind an optional custom domain attached on Cloudflare, `caches.default` activates native edge caching (and acts as a safe pass-through on `*.workers.dev`):
 - Folder listing JSON responses (`GET /api/folders/:id/children`, short TTL 30s keyed with a `cacheVersion` bumped on mutations/sync).
 - Search responses (15s TTL keyed by query + role + user + `cacheVersion`).
 - Thumbnails (`/api/files/:id/thumbnail`, Edge-cached via `caches.default` after Worker authorization verification).
@@ -282,7 +282,7 @@ Every endpoint accepting a `folderId` or `fileId` (immutable `drive_id`):
 - **Version History:** `GET /api/files/:id/versions` returns `revisions.list`. Downloading a previous revision proxies `revisions.get?alt=media`. Restoring a previous revision (permitted only for uploader, `admin`, `super_admin`) downloads revision bytes and writes them as the latest file revision via Drive `PATCH`.
 
 ### 10.3 Video/Audio Streaming & Public Sharing
-- **Streaming (`GET /api/files/:id/stream`):** Authenticated via JWT or short-lived scoped stream ticket (`?st=...`) so native `<video>` / `<audio>` tags seek seamlessly. Forwards HTTP `Range` to Drive `files.get?alt=media`, caches ranges via `caches.default` on `api.eccdu.com`, returns `206 Partial Content` + `Accept-Ranges: bytes`.
+- **Streaming (`GET /api/files/:id/stream`):** Authenticated via JWT or short-lived scoped stream ticket (`?st=...`) so native `<video>` / `<audio>` tags seek seamlessly. Forwards HTTP `Range` to Drive `files.get?alt=media`, supports edge range caching on custom domains, and returns `206 Partial Content` + `Accept-Ranges: bytes`.
 - **Player Features:** Seeking, adaptive buffering indicator, resume playback timestamps (saved per user/file), fullscreen, Picture-in-Picture, speed control, and `.vtt`/`.srt` subtitle tracks (auto-detecting matching sidecar subtitle files in same folder or manual load).
 - **Public Sharing (`POST /api/shares`, `DELETE /api/shares/:id`):** Allowed only for uploader, `admin`, or `super_admin`. Creates/removes Drive permission `{ type: "anyone", role: "reader" }`, records share in D1 `public_shares`, and returns native Google Drive `webViewLink` / `webContentLink` (zero custom binary hosting).
 

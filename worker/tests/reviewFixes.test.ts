@@ -15,7 +15,7 @@ function createTestEnv(kv: KVNamespace, db: D1Database): Env {
   return {
     AIRSHARE_KV: kv,
     AIRSHARE_DB: db,
-    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    DEFAULT_API_PUBLIC_URL: "https://airshare-api.example.workers.dev",
     FRONTEND_URL: "https://eccdu.github.io/airshare",
     ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
     DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",
@@ -130,7 +130,7 @@ describe("Critical & Important review fixes", () => {
     const bobHeaders = await authHeadersFor(kvStore, env, "bob@econ.du.ac.bd", "user");
 
     const hijackRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/uploads/complete", {
+      new Request("https://airshare-api.example.workers.dev/api/uploads/complete", {
         method: "POST",
         headers: bobHeaders,
         body: JSON.stringify({
@@ -290,7 +290,7 @@ describe("Critical & Important review fixes", () => {
     const aliceHeaders = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
 
     const delRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/items/dir_1", {
+      new Request("https://airshare-api.example.workers.dev/api/items/dir_1", {
         method: "DELETE",
         headers: aliceHeaders,
       }),
@@ -300,7 +300,7 @@ describe("Critical & Important review fixes", () => {
     expect((await d1.getItemById("file_in_dir"))?.isTrashed).toBe(true);
 
     const restoreRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/trash/dir_1/restore", {
+      new Request("https://airshare-api.example.workers.dev/api/trash/dir_1/restore", {
         method: "POST",
         headers: aliceHeaders,
       }),
@@ -331,7 +331,7 @@ describe("Critical & Important review fixes", () => {
     });
 
     const res = await app.fetch(
-      new Request("https://api.eccdu.com/api/auth/me", { headers: aliceHeaders }),
+      new Request("https://airshare-api.example.workers.dev/api/auth/me", { headers: aliceHeaders }),
       env
     );
     expect(res.status).toBe(200);
@@ -424,7 +424,7 @@ describe("Critical & Important review fixes", () => {
     const aliceHeaders = await authHeadersFor(kvStore, env, "alice@econ.du.ac.bd", "user");
 
     const streamRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/files/xss_html/stream", {
+      new Request("https://airshare-api.example.workers.dev/api/files/xss_html/stream", {
         headers: aliceHeaders,
       }),
       env
@@ -466,7 +466,7 @@ describe("Critical & Important review fixes", () => {
 
     const app = createApp({ createProvider: () => fakeProvider, cache: createMockCache() });
     const res = await app.fetch(
-      new Request("https://api.eccdu.com/api/auth/stream-ticket", {
+      new Request("https://airshare-api.example.workers.dev/api/auth/stream-ticket", {
         method: "POST",
         headers: aliceHeaders,
         body: JSON.stringify({ driveId: "outside_file" }),
@@ -490,7 +490,7 @@ describe("Critical & Important review fixes", () => {
 
     const app = createApp({ createProvider: () => ({} as StorageProvider), cache: createMockCache() });
     const adminLoginRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/auth/login", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/auth/login", {
         method: "POST",
         headers: userHeaders,
         body: JSON.stringify({
@@ -504,7 +504,7 @@ describe("Critical & Important review fixes", () => {
     const { adminToken } = (await adminLoginRes.json()) as { adminToken: string };
 
     const changePwRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/auth/change-password", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/auth/change-password", {
         method: "POST",
         headers: { ...userHeaders, "X-Admin-Token": adminToken },
         body: JSON.stringify({
@@ -584,7 +584,7 @@ describe("Critical & Important review fixes", () => {
     // Regular Admin unlocking Admin Panel
     const opsHeaders = await authHeadersFor(kvStore, env, "ops@eccdu.com", "admin");
     const opsAuthRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/auth/login", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/auth/login", {
         method: "POST",
         headers: opsHeaders,
         body: JSON.stringify({ email: "ops@eccdu.com", password: "OpsPassword#2026" }),
@@ -597,7 +597,7 @@ describe("Critical & Important review fixes", () => {
     expect(
       (
         await app.fetch(
-          new Request("https://api.eccdu.com/api/admin/stats", {
+          new Request("https://airshare-api.example.workers.dev/api/admin/stats", {
             headers: { ...opsHeaders, "X-Admin-Token": opsAdminTok },
           }),
           env
@@ -607,7 +607,7 @@ describe("Critical & Important review fixes", () => {
     expect(
       (
         await app.fetch(
-          new Request("https://api.eccdu.com/api/admin/audit-logs", {
+          new Request("https://airshare-api.example.workers.dev/api/admin/audit-logs", {
             headers: { ...opsHeaders, "X-Admin-Token": opsAdminTok },
           }),
           env
@@ -617,7 +617,7 @@ describe("Critical & Important review fixes", () => {
     expect(
       (
         await app.fetch(
-          new Request("https://api.eccdu.com/api/admin/access", {
+          new Request("https://airshare-api.example.workers.dev/api/admin/access", {
             headers: { ...opsHeaders, "X-Admin-Token": opsAdminTok },
           }),
           env
@@ -633,7 +633,7 @@ describe("Critical & Important review fixes", () => {
       "super_admin"
     );
     const superAuthRes = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/auth/login", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/auth/login", {
         method: "POST",
         headers: superHeaders,
         body: JSON.stringify({
@@ -646,7 +646,7 @@ describe("Critical & Important review fixes", () => {
     const { adminToken: superTok } = (await superAuthRes.json()) as { adminToken: string };
 
     const putAccess = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/access", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/access", {
         method: "PUT",
         headers: { ...superHeaders, "X-Admin-Token": superTok },
         body: JSON.stringify({
@@ -661,7 +661,7 @@ describe("Critical & Important review fixes", () => {
     expect(putAccess.status).toBe(200);
 
     const putStorage = await app.fetch(
-      new Request("https://api.eccdu.com/api/admin/storage", {
+      new Request("https://airshare-api.example.workers.dev/api/admin/storage", {
         method: "PUT",
         headers: { ...superHeaders, "X-Admin-Token": superTok },
         body: JSON.stringify({

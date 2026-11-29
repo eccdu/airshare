@@ -21,7 +21,7 @@ function createTestEnv(kv: KVNamespace, db: D1Database): Env {
   return {
     AIRSHARE_KV: kv,
     AIRSHARE_DB: db,
-    DEFAULT_API_PUBLIC_URL: "https://api.eccdu.com",
+    DEFAULT_API_PUBLIC_URL: "https://airshare-api.example.workers.dev",
     FRONTEND_URL: "https://eccdu.github.io/airshare",
     ALLOWED_ORIGINS: "https://eccdu.github.io,http://localhost:5173",
     DEFAULT_DRIVE_ACCOUNT_EMAIL: "mail.airshare@gmail.com",
@@ -133,7 +133,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
       sessionDays: 90,
     });
 
-    const req = new Request("https://api.eccdu.com/api/admin/auth/login", {
+    const req = new Request("https://airshare-api.example.workers.dev/api/admin/auth/login", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -175,7 +175,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
       sessionDays: 90,
     });
 
-    const req = new Request("https://api.eccdu.com/api/admin/auth/login", {
+    const req = new Request("https://airshare-api.example.workers.dev/api/admin/auth/login", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -234,7 +234,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
     );
 
     const makeReq = () =>
-      new Request("https://api.eccdu.com/api/auth/me", {
+      new Request("https://airshare-api.example.workers.dev/api/auth/me", {
         headers: { Authorization: `Bearer ${jwt}` },
       });
 
@@ -259,7 +259,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
     const d1 = new D1Repo(db);
 
     const startRes = await handleAuthRoutes(
-      new Request("https://api.eccdu.com/api/auth/google/start?rememberMe=true"),
+      new Request("https://airshare-api.example.workers.dev/api/auth/google/start?rememberMe=true"),
       { env, kvStore, d1, ip: "1.1.1.1", ua: "vitest" }
     );
     expect(startRes?.status).toBe(302);
@@ -287,7 +287,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
     });
 
     const cbRes = await handleAuthRoutes(
-      new Request(`https://api.eccdu.com/api/auth/google/callback?state=${state}&code=g-code`),
+      new Request(`https://airshare-api.example.workers.dev/api/auth/google/callback?state=${state}&code=g-code`),
       { env, kvStore, d1, ip: "1.1.1.1", ua: "vitest", fetchFn: mockFetch as unknown as typeof fetch }
     );
     expect(cbRes?.status).toBe(302);
@@ -296,7 +296,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
     expect(codeMatch?.[1]).toBeTruthy();
 
     const exRes = await handleAuthRoutes(
-      new Request("https://api.eccdu.com/api/auth/exchange", {
+      new Request("https://airshare-api.example.workers.dev/api/auth/exchange", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -316,7 +316,7 @@ describe("Admin Panel authentication exact email match & session revocation", ()
     expect(exchanged.user.email).toBe("student@econ.du.ac.bd");
 
     const refreshRes = await handleAuthRoutes(
-      new Request("https://api.eccdu.com/api/auth/refresh", {
+      new Request("https://airshare-api.example.workers.dev/api/auth/refresh", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

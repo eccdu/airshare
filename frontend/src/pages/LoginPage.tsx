@@ -14,9 +14,10 @@ const ERROR_MESSAGES: Record<string, string> = {
 };
 
 export function LoginPage() {
-  const { startGoogleLogin } = useAuth();
+  const { api, startGoogleLogin } = useAuth();
   const [searchParams] = useSearchParams();
   const [rememberMe, setRememberMe] = useState(true);
+  const apiConfigured = api.isConfigured();
 
   const errorCode = searchParams.get("error");
   const errorMessage = errorCode
@@ -102,6 +103,29 @@ export function LoginPage() {
             </div>
           )}
 
+          {!apiConfigured && (
+            <div
+              role="alert"
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 10,
+                padding: 12,
+                marginBottom: 20,
+                borderRadius: "var(--as-radius-md)",
+                background: "var(--as-danger-soft)",
+                color: "var(--as-danger)",
+                fontSize: 13,
+              }}
+            >
+              <AlertCircle size={18} strokeWidth={1.6} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>
+                Backend Worker URL is not configured yet. Set repository variable{" "}
+                <code>VITE_API_BASE_URL</code> or localStorage key <code>airshare_api_base</code>.
+              </span>
+            </div>
+          )}
+
           <p
             style={{
               margin: "0 0 20px",
@@ -115,6 +139,7 @@ export function LoginPage() {
 
           <button
             type="button"
+            disabled={!apiConfigured}
             onClick={() => startGoogleLogin(rememberMe)}
             className="btn btn-primary"
             style={{ width: "100%", height: 44, fontSize: 14 }}

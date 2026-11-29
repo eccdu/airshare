@@ -172,7 +172,7 @@ export class KvStore {
     return next;
   }
 
-  async getSystemConfig(): Promise<SystemConfig> {
+  async getSystemConfig(fallbackOrigin?: string): Promise<SystemConfig> {
     const existing = await this.kv.get<SystemConfig>(KEYS.system, "json");
     if (existing) {
       return existing;
@@ -182,15 +182,21 @@ export class KvStore {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const configuredUrl = (this.env.DEFAULT_API_PUBLIC_URL || "").trim();
+    const resolvedUrl = configuredUrl || (fallbackOrigin || "").trim();
+    const apiPublicUrl = (resolvedUrl || "http://127.0.0.1:8787").replace(/\/$/, "");
+
     const initial: SystemConfig = {
-      apiPublicUrl: this.env.DEFAULT_API_PUBLIC_URL || "https://api.eccdu.com",
+      apiPublicUrl,
       allowedOrigins,
       sessionDays: 90,
       trashRetentionDays: 30,
       uploadChunkBytes: 8 * 1024 * 1024,
       rateLimitPerMin: 180,
     };
-    await this.kv.put(KEYS.system, JSON.stringify(initial));
+    if (resolvedUrl) {
+      await this.kv.put(KEYS.system, JSON.stringify(initial));
+    }
     return initial;
   }
 

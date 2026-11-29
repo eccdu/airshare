@@ -191,7 +191,7 @@ describe("D1Repo immutable drive_id & relational queries", () => {
 describe("CacheStore versioned Edge Cache", () => {
   it("caches JSON payloads and invalidates cleanly when cacheVersion bumps", async () => {
     const cache = createMockCache();
-    const store = new CacheStore("https://api.eccdu.com", cache);
+    const store = new CacheStore("https://airshare-api.example.workers.dev", cache);
 
     await store.putJson("folder:root", "1", { ok: true }, 30);
     expect(await store.getJson("folder:root", "1")).toEqual({ ok: true });
