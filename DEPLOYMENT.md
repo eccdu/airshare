@@ -163,12 +163,12 @@ Let `<WORKER_URL>` be your deployed `https://airshare-api.<your-workers-subdomai
 1. Open **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Audience / Branding**).
 2. Choose **External** (unless strictly internal to a single Google Workspace org):
    - **App name:** `AirShare`
-   - **Authorized domains:** `github.io`, `workers.dev` *(plus your own custom API domain only if using one)*
+   - **App domain / Authorized domains:** Leave **blank** when hosting on `github.io` / `workers.dev` *(Google rejects shared public-suffix domains like `github.io` and `workers.dev` in the Authorized domains field; full Redirect URIs on the OAuth Client still work cleanly without them, or add your own custom domain later if verified via Google Search Console)*.
 3. Add scopes:
    - `openid`, `email`, `profile`
-   - `https://www.googleapis.com/auth/drive` *(required for backend `mail.airshare@gmail.com` storage access)*
+   - `https://www.googleapis.com/auth/drive` *(required for backend `mail.airshare@gmail.com` storage access; optionally keep Drive Storage in a separate Google Cloud project so User Login only requests basic `openid email profile` scopes)*
 4. **Publish the OAuth Consent Screen to `In production`.**
-   > **Important:** External OAuth apps left in **Testing** expire `mail.airshare@gmail.com` refresh tokens after **7 days**.
+   > **Important:** External OAuth apps left in **Testing** expire `mail.airshare@gmail.com` refresh tokens after **7 days** (whereas `In production` issues non-expiring refresh tokens, subject to Google's 100-user cap until app verification is completed with a custom verified domain if >100 external users sign in).
 
 ### 4.3 Create OAuth Clients & Redirect URIs
 

@@ -11,7 +11,7 @@ compatibility_date = "2026-01-01"
 [vars]
 # Leave blank to auto-detect from incoming Worker origin on first request, or set explicitly
 # to your deployed `https://airshare-api.<your-workers-subdomain>.workers.dev` (or custom domain):
-DEFAULT_API_PUBLIC_URL = ""
+DEFAULT_API_PUBLIC_URL = "https://airshare-api.eccdu2016.workers.dev"
 FRONTEND_URL = "https://eccdu.github.io/airshare"
 ALLOWED_ORIGINS = "https://eccdu.github.io,http://localhost:5173,http://127.0.0.1:5173"
 DEFAULT_DRIVE_ACCOUNT_EMAIL = "mail.airshare@gmail.com"
@@ -21,13 +21,13 @@ SUPER_ADMIN_EMAIL = "inboxashikulislam@gmail.com"
 
 [[kv_namespaces]]
 binding = "AIRSHARE_KV"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
-preview_id = "REPLACE_WITH_KV_PREVIEW_ID"
+id = "eb0bed7cac6d473d92de0a0deb5fceef"
+preview_id = "741bdf6e5d9d419e938112bd0c972ac9"
 
 [[d1_databases]]
 binding = "AIRSHARE_DB"
 database_name = "airshare-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "a8181dbd-b7aa-4012-a207-db086aefe4b9"
 migrations_dir = "migrations"
 
 [triggers]
