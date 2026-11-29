@@ -200,3 +200,34 @@ a:focus-visible {
   background: var(--as-border-strong);
   border-radius: 4px;
 }
+
+.desktop-sidebar-wrap {
+  display: block;
+  height: 100%;
+}
+
+.mobile-only-btn {
+  display: none;
+}
+
+.desktop-flex {
+  display: flex;
+}
+
+@media (max-width: 900px) {
+  .desktop-sidebar-wrap {
+    display: none;
+  }
+  .mobile-only-btn {
+    display: inline-flex;
+  }
+  .hide-sm {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .desktop-flex {
+    display: none !important;
+  }
+}
