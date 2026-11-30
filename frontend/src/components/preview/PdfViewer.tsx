@@ -26,6 +26,7 @@ interface PdfViewerProps {
   url: string;
   downloadUrl?: string | null;
   fileName?: string;
+  onDownload?: () => void;
 }
 
 interface SearchMatch {
@@ -260,7 +261,7 @@ function PdfPageCard({
   );
 }
 
-export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
+export function PdfViewer({ url, downloadUrl, fileName, onDownload }: PdfViewerProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
@@ -681,17 +682,28 @@ export function PdfViewer({ url, downloadUrl, fileName }: PdfViewerProps) {
           <Printer size={15} />
         </button>
 
-        {downloadUrl && (
-          <a
-            href={downloadUrl}
-            download={fileName || "document.pdf"}
-            className="icon-btn"
-            aria-label="Download PDF"
-            style={{ color: "#e8eaed", width: 28, height: 28, textDecoration: "none" }}
-          >
-            <Download size={15} />
-          </a>
-        )}
+        {downloadUrl &&
+          (onDownload ? (
+            <button
+              type="button"
+              onClick={onDownload}
+              className="icon-btn"
+              aria-label="Download PDF"
+              style={{ color: "#e8eaed", width: 28, height: 28 }}
+            >
+              <Download size={15} />
+            </button>
+          ) : (
+            <a
+              href={downloadUrl}
+              download={fileName || "document.pdf"}
+              className="icon-btn"
+              aria-label="Download PDF"
+              style={{ color: "#e8eaed", width: 28, height: 28, textDecoration: "none" }}
+            >
+              <Download size={15} />
+            </a>
+          ))}
       </div>
 
       {/* Main Split Stage: Left Thumbnail Sidebar + Vertical Multi-Page Canvas */}

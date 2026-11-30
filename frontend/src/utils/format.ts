@@ -24,6 +24,25 @@ export function formatBytes(bytes: number): string {
   return `${idx === 0 ? val : val.toFixed(val >= 100 ? 0 : 1)} ${units[idx]}`;
 }
 
+export function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0 B/s";
+  return `${formatBytes(bytesPerSec)}/s`;
+}
+
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
+    return "";
+  }
+  const s = Math.ceil(seconds);
+  if (s < 60) return `${s}s left`;
+  const mins = Math.floor(s / 60);
+  const remSec = s % 60;
+  if (mins < 60) return `${mins}m ${String(remSec).padStart(2, "0")}s left`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return `${hrs}h ${String(remMin).padStart(2, "0")}m left`;
+}
+
 export function formatDateShort(ms: number): string {
   if (!ms) return "—";
   return new Date(ms).toLocaleDateString(undefined, {

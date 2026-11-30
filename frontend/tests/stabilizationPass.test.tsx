@@ -324,7 +324,7 @@ describe("Stabilization pass frontend guarantees", () => {
             </button>
           )}
           <div data-testid="task-count">{tasks.length}</div>
-          <div data-testid="statuses">{tasks.map((t) => `${t.file.name}:${t.status}`).join(",")}</div>
+          <div data-testid="statuses">{tasks.map((t) => `${t.fileName}:${t.status}`).join(",")}</div>
         </div>
       );
     }
@@ -584,6 +584,151 @@ describe("Stabilization pass frontend guarantees", () => {
       if (originalStorage) {
         Object.defineProperty(window, "localStorage", originalStorage);
       }
+    }
+  });
+
+  it("extracts all dropped mixed-type files even when browser clears DataTransfer items after the first await", async () => {
+    const { extractDroppedEntries } = await import("../src/hooks/useExternalDrop");
+
+    const droppedFiles = [
+      new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" }),
+      new File(["PNGDATA"], "banner.png", { type: "image/png" }),
+      new File(["MP4DATA"], "clip.mp4", { type: "video/mp4" }),
+      new File(["PPTXDATA"], "slides.pptx", {
+        type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      }),
+    ];
+
+    // Simulate Chromium clearing DataTransferItemList on the next microtask after synchronous drop turn
+    let cleared = false;
+    queueMicrotask(() => {
+      cleared = true;
+    });
+
+    const mockItems = droppedFiles.map((file) => ({
+      kind: "file",
+      webkitGetAsEntry: () => {
+        if (cleared) return null;
+        return {
+          isFile: true,
+          isDirectory: false,
+          name: file.name,
+          file: (cb: (f: File) => void) => {
+            Promise.resolve().then(() => cb(file));
+          },
+        };
+      },
+      getAsFile: () => (cleared ? null : file),
+    }));
+
+    const fakeDataTransfer = {
+      items: mockItems,
+      files: droppedFiles,
+    } as unknown as DataTransfer;
+
+    const extracted = await extractDroppedEntries(fakeDataTransfer);
+    expect(extracted.map((e) => e.file.name)).toEqual([
+      "report.pdf",
+      "banner.png",
+      "clip.mp4",
+      "slides.pptx",
+    ]);
+  });
+
+  it("renders live upload and download speed meters in TransferTray and shows Google Drive button beside Admin Panel", async () => {
+    const { TransferTray } = await import("../src/components/transfer/TransferTray");
+    const { TopBar } = await import("../src/components/layout/TopBar");
+    const AuthCtxMod = await import("../src/context/AuthContext");
+
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      user: {
+        email: "inboxashikulislam@gmail.com",
+        name: "Ashikul",
+        avatarUrl: "",
+        role: "super_admin",
+      },
+      logout: vi.fn(),
+      api: {
+        createStreamTicket: vi.fn().mockResolvedValue("dl-ticket"),
+        buildStreamUrl: vi.fn().mockReturnValue("https://airshare-api.example.workers.dev/api/files/f1/stream?st=dl-ticket&download=1"),
+      },
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-download");
+    URL.revokeObjectURL = vi.fn();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(new Uint8Array(65536), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Length": "65536",
+        },
+      })
+    );
+
+    function DownloadTrigger() {
+      const { startDownload } = useTransfer();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            void startDownload({ driveId: "f1", name: "Syllabus.pdf", sizeBytes: 65536 })
+          }
+        >
+          Start Download
+        </button>
+      );
+    }
+
+    try {
+      render(
+        <ThemeProvider>
+          <ToastProvider>
+            <TransferProvider>
+              <TopBar
+                searchQuery=""
+                onSearchChange={vi.fn()}
+                filtersOpen={false}
+                onToggleFilters={vi.fn()}
+                viewMode="grid"
+                onViewModeChange={vi.fn()}
+                sortField="name"
+                sortOrder="asc"
+                onSortChange={vi.fn()}
+                detailsOpen={false}
+                onToggleDetails={vi.fn()}
+                onRefreshSync={vi.fn()}
+                onOpenMobileNav={vi.fn()}
+                onOpenAdminPanel={vi.fn()}
+              />
+              <DownloadTrigger />
+              <TransferTray />
+            </TransferProvider>
+          </ToastProvider>
+        </ThemeProvider>
+      );
+
+      // Google Drive button appears beside Admin Panel with exact requested folder link
+      const driveLink = screen.getByRole("link", { name: "Google Drive" });
+      expect(driveLink).toHaveAttribute(
+        "href",
+        "https://drive.google.com/drive/u/2/folders/1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v"
+      );
+      expect(driveLink).toHaveAttribute("target", "_blank");
+      expect(screen.getByRole("button", { name: "Admin Panel" })).toBeInTheDocument();
+
+      // Trigger tracked download -> TransferTray displays both Upload & Download speed meters
+      fireEvent.click(screen.getByRole("button", { name: "Start Download" }));
+      expect(await screen.findByTestId("upload-speed-meter")).toBeInTheDocument();
+      expect(await screen.findByTestId("download-speed-meter")).toBeInTheDocument();
+      expect(await screen.findByText("Syllabus.pdf")).toBeInTheDocument();
+    } finally {
+      fetchSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
 });

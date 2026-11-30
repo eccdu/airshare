@@ -1,5 +1,6 @@
 import {
   ArrowDownUp,
+  HardDrive,
   Info,
   LayoutGrid,
   LayoutList,
@@ -313,7 +314,19 @@ export function TopBar({
           <Info size={17} strokeWidth={1.5} />
         </button>
 
-        {/* Top-Right Admin Panel Button */}
+        {/* Top-Right Google Drive & Admin Panel Buttons */}
+        <a
+          href="https://drive.google.com/drive/u/2/folders/1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="btn btn-secondary"
+          title="Open AirShare folder in Google Drive"
+          style={{ height: 34, padding: "0 12px", fontSize: 12, textDecoration: "none" }}
+        >
+          <HardDrive size={15} strokeWidth={1.6} />
+          <span>Google Drive</span>
+        </a>
+
         <button
           type="button"
           onClick={onOpenAdminPanel}

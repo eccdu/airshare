@@ -99,6 +99,70 @@ function parseDriveRangeOffset(rangeHeader: string | null): number {
   return match ? Number(match[1]) + 1 : 0;
 }
 
+interface ChunkPutResult {
+  status: number;
+  rangeHeader: string | null;
+  responseText: string;
+}
+
+function sendChunkWithXhr(params: {
+  url: string;
+  contentType: string;
+  contentRange: string;
+  body: Blob;
+  signal?: AbortSignal;
+  onChunkProgress?: (loadedBytes: number) => void;
+}): Promise<ChunkPutResult> {
+  return new Promise((resolve, reject) => {
+    if (params.signal?.aborted) {
+      reject(new DOMException("Upload paused", "AbortError"));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", params.url, true);
+    xhr.setRequestHeader("Content-Type", params.contentType);
+    xhr.setRequestHeader("Content-Range", params.contentRange);
+
+    const onAbort = () => {
+      xhr.abort();
+      reject(new DOMException("Upload paused", "AbortError"));
+    };
+    params.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      params.signal?.removeEventListener("abort", onAbort);
+    };
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable) {
+        params.onChunkProgress?.(evt.loaded);
+      }
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      resolve({
+        status: xhr.status,
+        rangeHeader: xhr.getResponseHeader("Range"),
+        responseText: xhr.responseText || "",
+      });
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("Network error while uploading chunk"));
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("Upload paused", "AbortError"));
+    };
+
+    xhr.send(params.body);
+  });
+}
+
 export interface ResumableUploadResult {
   driveId: string;
   mode: "create" | "overwrite";
@@ -194,27 +258,57 @@ export async function uploadFileResumable(params: {
 
     let chunkSuccess = false;
     let attempts = 0;
+    const isJsdom =
+      typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent || "");
+    const useXhrProgress =
+      !params.fetchFn && !isJsdom && typeof XMLHttpRequest !== "undefined";
     while (!chunkSuccess) {
       try {
-        const res = await fetchFn(state.sessionUri, {
-          method: "PUT",
-          headers: {
-            "Content-Type": params.file.type || "application/octet-stream",
-            "Content-Range": contentRange,
-          },
-          body: chunk,
-          signal: params.signal,
-        });
+        let status: number;
+        let rangeHeader: string | null;
+        let bodyText = "";
 
-        if (res.status === 200 || res.status === 201) {
-          const done = (await res.json()) as { id: string };
+        if (useXhrProgress) {
+          const xhrRes = await sendChunkWithXhr({
+            url: state.sessionUri,
+            contentType: params.file.type || "application/octet-stream",
+            contentRange,
+            body: chunk,
+            signal: params.signal,
+            onChunkProgress: (loadedInChunk) => {
+              const currentUploaded = Math.min(params.file.size, start + loadedInChunk);
+              params.onProgress?.(currentUploaded, params.file.size);
+            },
+          });
+          status = xhrRes.status;
+          rangeHeader = xhrRes.rangeHeader;
+          bodyText = xhrRes.responseText;
+        } else {
+          const res = await fetchFn(state.sessionUri, {
+            method: "PUT",
+            headers: {
+              "Content-Type": params.file.type || "application/octet-stream",
+              "Content-Range": contentRange,
+            },
+            body: chunk,
+            signal: params.signal,
+          });
+          status = res.status;
+          rangeHeader = res.headers.get("Range");
+          if (status === 200 || status === 201) {
+            bodyText = await res.text();
+          }
+        }
+
+        if (status === 200 || status === 201) {
+          const done = JSON.parse(bodyText || "{}") as { id: string };
           await storage.remove(fingerprint);
           params.onProgress?.(params.file.size, params.file.size);
           return { driveId: done.id, mode: state.mode };
         }
 
-        if (res.status === 308) {
-          const confirmed = parseDriveRangeOffset(res.headers.get("Range"));
+        if (status === 308) {
+          const confirmed = parseDriveRangeOffset(rangeHeader);
           offset = confirmed > offset ? confirmed : end + 1;
           state.uploadedBytes = offset;
           state.updatedAt = Date.now();
@@ -224,16 +318,16 @@ export async function uploadFileResumable(params: {
           continue;
         }
 
-        if (res.status === 404 || res.status === 410) {
+        if (status === 404 || status === 410) {
           await storage.remove(fingerprint);
           throw new Error("Resumable upload session expired; retry upload.");
         }
 
-        if (res.status >= 500 || res.status === 429) {
-          throw new Error(`Transient upload error (${res.status})`);
+        if (status >= 500 || status === 429) {
+          throw new Error(`Transient upload error (${status})`);
         }
 
-        throw new Error(`Upload rejected by Google Drive (${res.status})`);
+        throw new Error(`Upload rejected by Google Drive (${status})`);
       } catch (err) {
         if ((err as Error).name === "AbortError") throw err;
         attempts++;

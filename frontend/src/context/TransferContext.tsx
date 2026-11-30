@@ -2,6 +2,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -15,15 +16,34 @@ import type { DriveItem } from "../types/api";
 import { useAuth } from "./AuthContext";
 import { useToast } from "./ToastContext";
 
+export type TransferDirection = "upload" | "download";
+
 export interface UploadTask {
   id: string;
-  file: File;
+  direction: TransferDirection;
+  fileName: string;
+  file?: File;
+  driveId?: string;
+  exportMode?: "pdf" | "office";
   relativePath: string;
   targetParentId: string;
   uploadedBytes: number;
   totalBytes: number;
-  status: "queued" | "uploading" | "paused" | "completed" | "error";
+  speedBytesPerSec: number;
+  avgSpeedBytesPerSec?: number;
+  etaSeconds: number | null;
+  lastProgressAt: number;
+  status: "queued" | "uploading" | "downloading" | "paused" | "completed" | "error";
   errorMessage?: string;
+}
+
+export type TransferTask = UploadTask;
+
+export interface DownloadRequest {
+  driveId: string;
+  name: string;
+  sizeBytes?: number;
+  exportMode?: "pdf" | "office";
 }
 
 export interface ConflictPromptState {
@@ -37,6 +57,7 @@ interface TransferContextValue {
   tasks: UploadTask[];
   conflictPrompt: ConflictPromptState | null;
   enqueueUploads: (entries: DroppedFileEntry[], rootTargetParentId: string, onAllDone?: () => void) => void;
+  startDownload: (item: DownloadRequest) => Promise<void>;
   pauseTask: (id: string) => void;
   resumeTask: (id: string) => void;
   retryTask: (id: string) => void;
@@ -53,6 +74,74 @@ class SkipUploadError extends Error {
   }
 }
 
+const MAX_IN_MEMORY_DOWNLOAD_BYTES = 700 * 1024 * 1024; // 700 MiB safe in-browser Blob ceiling
+
+function createSpeedTracker(initialBytes = 0) {
+  let startedAt = Date.now();
+  let startBytes = initialBytes;
+  let lastSampleAt = startedAt;
+  let lastSampleBytes = initialBytes;
+  let smoothedSpeed = 0;
+
+  return {
+    reset(bytes = 0) {
+      startedAt = Date.now();
+      startBytes = bytes;
+      lastSampleAt = startedAt;
+      lastSampleBytes = bytes;
+      smoothedSpeed = 0;
+    },
+    sample(currentBytes: number, totalBytes: number): {
+      speedBytesPerSec: number;
+      etaSeconds: number | null;
+      shouldEmit: boolean;
+    } {
+      const now = Date.now();
+      const dtMs = now - lastSampleAt;
+      if (currentBytes < startBytes) {
+        startBytes = currentBytes;
+      }
+      if (dtMs >= 140) {
+        const deltaBytes = Math.max(0, currentBytes - lastSampleBytes);
+        const instantSpeed = (deltaBytes * 1000) / dtMs;
+        smoothedSpeed =
+          smoothedSpeed === 0
+            ? instantSpeed
+            : smoothedSpeed * 0.65 + instantSpeed * 0.35;
+        lastSampleAt = now;
+        lastSampleBytes = currentBytes;
+        const remaining = Math.max(0, totalBytes - currentBytes);
+        const etaSeconds =
+          smoothedSpeed > 64 && totalBytes > 0 ? remaining / smoothedSpeed : null;
+        return { speedBytesPerSec: smoothedSpeed, etaSeconds, shouldEmit: true };
+      }
+
+      const elapsedMs = Math.max(1, now - startedAt);
+      const fallbackSpeed =
+        smoothedSpeed > 0
+          ? smoothedSpeed
+          : Math.max(0, currentBytes - startBytes) / (elapsedMs / 1000);
+      const remaining = Math.max(0, totalBytes - currentBytes);
+      const etaSeconds =
+        fallbackSpeed > 64 && totalBytes > 0 ? remaining / fallbackSpeed : null;
+      return { speedBytesPerSec: fallbackSpeed, etaSeconds, shouldEmit: false };
+    },
+    average(finalBytes: number): number {
+      const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+      return Math.max(0, finalBytes - startBytes) / elapsedSec;
+    },
+  };
+}
+
+function triggerBrowserBlobDownload(blobUrl: string, filename: string) {
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export function TransferProvider({ children }: { children: React.ReactNode }) {
   const { api } = useAuth();
   const { pushToast } = useToast();
@@ -66,6 +155,30 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
   const updateTask = useCallback((id: string, patch: Partial<UploadTask>) => {
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   }, []);
+
+  // Decay stale speed readings cleanly to 0 B/s if an active transfer stalls
+  const hasActiveTransfer = tasks.some(
+    (t) => t.status === "uploading" || t.status === "downloading"
+  );
+  useEffect(() => {
+    if (!hasActiveTransfer) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (
+            (t.status === "uploading" || t.status === "downloading") &&
+            t.speedBytesPerSec > 0 &&
+            now - t.lastProgressAt > 2500
+          ) {
+            return { ...t, speedBytesPerSec: 0, etaSeconds: null };
+          }
+          return t;
+        })
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveTransfer]);
 
   const askConflict = useCallback(
     (
@@ -120,25 +233,57 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
   const runSingleTask = useCallback(
     async (task: UploadTask): Promise<boolean> => {
+      if (!task.file) return false;
+      const uploadFile = task.file;
       const controller = new AbortController();
       controllersRef.current.set(task.id, controller);
-      updateTask(task.id, { status: "uploading", errorMessage: undefined });
+      const tracker = createSpeedTracker(task.uploadedBytes);
+      let hasInitializedBaseline = false;
+
+      updateTask(task.id, {
+        status: "uploading",
+        errorMessage: undefined,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        lastProgressAt: Date.now(),
+      });
 
       try {
         const { driveId, mode } = await uploadFileResumable({
-          file: task.file,
+          file: uploadFile,
           parentId: task.targetParentId,
           signal: controller.signal,
-          onProgress: (uploadedBytes) => updateTask(task.id, { uploadedBytes }),
+          onProgress: (uploadedBytes, totalBytes) => {
+            if (!hasInitializedBaseline) {
+              hasInitializedBaseline = true;
+              tracker.reset(uploadedBytes);
+              updateTask(task.id, {
+                uploadedBytes,
+                totalBytes,
+                lastProgressAt: Date.now(),
+              });
+              return;
+            }
+            const sample = tracker.sample(uploadedBytes, totalBytes);
+            if (sample.shouldEmit || uploadedBytes >= totalBytes) {
+              updateTask(task.id, {
+                uploadedBytes,
+                totalBytes,
+                speedBytesPerSec: sample.speedBytesPerSec,
+                etaSeconds: sample.etaSeconds,
+                lastProgressAt: Date.now(),
+              });
+            }
+          },
           requestSession: async () => {
             const preferred = policyOverrideRef.current ?? undefined;
             const initialPolicy = preferred === "skip" ? undefined : preferred;
             try {
               return await api.createUploadSession({
                 parentId: task.targetParentId,
-                name: task.file.name,
-                mimeType: task.file.type || "application/octet-stream",
-                sizeBytes: task.file.size,
+                name: uploadFile.name,
+                mimeType: uploadFile.type || "application/octet-stream",
+                sizeBytes: uploadFile.size,
                 conflictPolicy: initialPolicy,
               });
             } catch (err) {
@@ -148,7 +293,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
                 }
                 const existingFile = err.data.existingFile as DriveItem;
                 const canOverwrite = Boolean(err.data.canOverwrite);
-                const choice = await askConflict(task.file.name, existingFile, canOverwrite);
+                const choice = await askConflict(uploadFile.name, existingFile, canOverwrite);
                 if (choice.applyAll) {
                   policyOverrideRef.current = choice.policy;
                 }
@@ -161,9 +306,9 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
                     : choice.policy;
                 return await api.createUploadSession({
                   parentId: task.targetParentId,
-                  name: task.file.name,
-                  mimeType: task.file.type || "application/octet-stream",
-                  sizeBytes: task.file.size,
+                  name: uploadFile.name,
+                  mimeType: uploadFile.type || "application/octet-stream",
+                  sizeBytes: uploadFile.size,
                   conflictPolicy: resolvedPolicy,
                 });
               }
@@ -178,11 +323,15 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
           mode,
         });
 
+        const avgSpeed = tracker.average(task.totalBytes);
         updateTask(task.id, {
           status: "completed",
           uploadedBytes: task.totalBytes,
+          speedBytesPerSec: 0,
+          avgSpeedBytesPerSec: avgSpeed,
+          etaSeconds: null,
         });
-        pushToast(`Uploaded ${task.file.name}`, "success");
+        pushToast(`Uploaded ${uploadFile.name}`, "success");
         return true;
       } catch (err) {
         if (err instanceof SkipUploadError) {
@@ -190,18 +339,149 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
         if ((err as Error).name === "AbortError") {
-          updateTask(task.id, { status: "paused" });
+          updateTask(task.id, {
+            status: "paused",
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+          });
           return false;
         }
         const message = err instanceof Error ? err.message : "Upload failed";
-        updateTask(task.id, { status: "error", errorMessage: message });
-        pushToast(`Upload failed: ${task.file.name}`, "error");
+        updateTask(task.id, {
+          status: "error",
+          errorMessage: message,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+        });
+        pushToast(`Upload failed: ${uploadFile.name}`, "error");
         return false;
       } finally {
         controllersRef.current.delete(task.id);
       }
     },
     [api, askConflict, pushToast, updateTask]
+  );
+
+  const runSingleDownload = useCallback(
+    async (task: UploadTask): Promise<boolean> => {
+      if (!task.driveId) return false;
+      const controller = new AbortController();
+      controllersRef.current.set(task.id, controller);
+      const tracker = createSpeedTracker(0);
+
+      updateTask(task.id, {
+        status: "downloading",
+        uploadedBytes: 0,
+        errorMessage: undefined,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        lastProgressAt: Date.now(),
+      });
+
+      try {
+        const ticket = await api.createStreamTicket(task.driveId);
+        const downloadUrl = api.buildStreamUrl(task.driveId, ticket, {
+          download: true,
+          export: task.exportMode,
+        });
+
+        // For very large files (>700 MiB) hand off directly to native browser download manager
+        if (task.totalBytes > MAX_IN_MEMORY_DOWNLOAD_BYTES) {
+          triggerBrowserBlobDownload(downloadUrl, task.fileName);
+          updateTask(task.id, {
+            status: "completed",
+            uploadedBytes: task.totalBytes,
+            speedBytesPerSec: 0,
+            etaSeconds: null,
+          });
+          pushToast(`Started browser download for ${task.fileName}`, "info");
+          return true;
+        }
+
+        const res = await fetch(downloadUrl, {
+          method: "GET",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`Download failed (${res.status})`);
+        }
+
+        const headerLen = Number(res.headers.get("Content-Length") || "0");
+        const totalBytes = headerLen > 0 ? headerLen : task.totalBytes;
+        const contentType = res.headers.get("Content-Type") || "application/octet-stream";
+
+        if (totalBytes > 0 && totalBytes !== task.totalBytes) {
+          updateTask(task.id, { totalBytes });
+        }
+
+        let blob: Blob;
+        let receivedBytes = 0;
+
+        if (res.body && typeof res.body.getReader === "function") {
+          const reader = res.body.getReader();
+          const chunks: BlobPart[] = [];
+          tracker.reset(0);
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              receivedBytes += value.byteLength;
+              const sample = tracker.sample(receivedBytes, totalBytes || receivedBytes);
+              if (sample.shouldEmit) {
+                updateTask(task.id, {
+                  uploadedBytes: receivedBytes,
+                  totalBytes: totalBytes || receivedBytes,
+                  speedBytesPerSec: sample.speedBytesPerSec,
+                  etaSeconds: sample.etaSeconds,
+                  lastProgressAt: Date.now(),
+                });
+              }
+            }
+          }
+
+          blob = new Blob(chunks, { type: contentType });
+        } else {
+          blob = await res.blob();
+          receivedBytes = blob.size;
+        }
+
+        const blobUrl = URL.createObjectURL(blob);
+        triggerBrowserBlobDownload(blobUrl, task.fileName);
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 15_000);
+
+        const finalBytes = Math.max(receivedBytes, totalBytes);
+        const avgSpeed = tracker.average(finalBytes);
+        updateTask(task.id, {
+          status: "completed",
+          uploadedBytes: finalBytes,
+          totalBytes: finalBytes,
+          speedBytesPerSec: 0,
+          avgSpeedBytesPerSec: avgSpeed,
+          etaSeconds: null,
+        });
+        pushToast(`Downloaded ${task.fileName}`, "success");
+        return true;
+      } catch (err) {
+        if ((err as Error).name === "AbortError") {
+          setTasks((prev) => prev.filter((t) => t.id !== task.id));
+          return false;
+        }
+        const message = err instanceof Error ? err.message : "Download failed";
+        updateTask(task.id, {
+          status: "error",
+          errorMessage: message,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+        });
+        pushToast(`Download failed: ${task.fileName}`, "error");
+        return false;
+      } finally {
+        controllersRef.current.delete(task.id);
+      }
+    },
+    [api, pushToast, updateTask]
   );
 
   const enqueueUploads = useCallback(
@@ -215,6 +495,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
       policyOverrideRef.current = null;
 
       const prepared: UploadTask[] = [];
+      const now = Date.now();
       for (const entry of entries) {
         const parts = entry.relativePath.split("/").filter(Boolean);
         const dirs = parts.slice(0, -1);
@@ -224,12 +505,17 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
         }
 
         prepared.push({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+          direction: "upload",
+          fileName: entry.file.name,
           file: entry.file,
           relativePath: entry.relativePath,
           targetParentId: parentId,
           uploadedBytes: 0,
           totalBytes: entry.file.size,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          lastProgressAt: now,
           status: "queued",
         });
       }
@@ -246,6 +532,30 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
     [ensureFolderHierarchy, runSingleTask]
   );
 
+  const startDownload = useCallback(
+    async (item: DownloadRequest) => {
+      const now = Date.now();
+      const task: UploadTask = {
+        id: `dl-${now}-${Math.random().toString(36).slice(2, 8)}`,
+        direction: "download",
+        fileName: item.name,
+        driveId: item.driveId,
+        exportMode: item.exportMode,
+        relativePath: item.name,
+        targetParentId: "",
+        uploadedBytes: 0,
+        totalBytes: item.sizeBytes ?? 0,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        lastProgressAt: now,
+        status: "downloading",
+      };
+      setTasks((prev) => [...prev, task]);
+      await runSingleDownload(task);
+    },
+    [runSingleDownload]
+  );
+
   const pauseTask = useCallback((id: string) => {
     controllersRef.current.get(id)?.abort();
   }, []);
@@ -253,9 +563,14 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
   const resumeTask = useCallback(
     (id: string) => {
       const found = tasks.find((t) => t.id === id);
-      if (found) void runSingleTask(found);
+      if (!found) return;
+      if (found.direction === "download") {
+        void runSingleDownload(found);
+      } else {
+        void runSingleTask(found);
+      }
     },
-    [runSingleTask, tasks]
+    [runSingleDownload, runSingleTask, tasks]
   );
 
   const retryTask = resumeTask;
@@ -264,7 +579,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
     controllersRef.current.get(id)?.abort();
     setTasks((prev) => {
       const target = prev.find((t) => t.id === id);
-      if (target) {
+      if (target && target.direction === "upload" && target.file) {
         const fingerprint = `${target.file.name}:${target.file.size}:${target.file.lastModified}:${target.targetParentId}`;
         void indexedDbUploadStorage.remove(fingerprint);
       }
@@ -282,6 +597,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
         tasks,
         conflictPrompt,
         enqueueUploads,
+        startDownload,
         pauseTask,
         resumeTask,
         retryTask,

@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Edit3, Folder, File, Upload } from "lucide-react";
+import { ArrowLeft, Download, Edit3, Folder, File, HardDrive, Shield, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -62,9 +62,28 @@ export function ActivityPage({ onOpenAdminPanel }: { onOpenAdminPanel: () => voi
           <h1 style={{ margin: 0, fontSize: 18, fontWeight: 500 }}>Activity Feed</h1>
         </div>
 
-        <button type="button" className="btn btn-primary" style={{ height: 34 }} onClick={onOpenAdminPanel}>
-          Admin Panel
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <a
+            href="https://drive.google.com/drive/u/2/folders/1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-secondary"
+            title="Open AirShare folder in Google Drive"
+            style={{ height: 34, padding: "0 12px", fontSize: 12, textDecoration: "none" }}
+          >
+            <HardDrive size={15} strokeWidth={1.6} />
+            <span>Google Drive</span>
+          </a>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ height: 34, padding: "0 12px", fontSize: 12 }}
+            onClick={onOpenAdminPanel}
+          >
+            <Shield size={15} strokeWidth={1.6} />
+            <span>Admin Panel</span>
+          </button>
+        </div>
       </header>
 
       <main style={{ flex: 1, overflowY: "auto", padding: 24 }}>

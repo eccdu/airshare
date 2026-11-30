@@ -1,6 +1,7 @@
 import { Download, ExternalLink, X } from "lucide-react";
 import React, { Suspense, useEffect, useState } from "react";
 import { useAuth } from "../../context/AuthContext";
+import { useTransfer } from "../../context/TransferContext";
 import type { DriveItem } from "../../types/api";
 import { FileTypeIcon } from "../../utils/fileVisuals";
 import { detectPreviewCategory, formatBytes } from "../../utils/format";
@@ -34,6 +35,7 @@ interface PreviewModalProps {
 
 export function PreviewModal({ item, onClose }: PreviewModalProps) {
   const { api } = useAuth();
+  const { startDownload } = useTransfer();
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +102,22 @@ export function PreviewModal({ item, onClose }: PreviewModalProps) {
 
   if (!item) return null;
 
+  const exportMode: "pdf" | "office" | undefined =
+    isGoogleDoc && (category === "word" || category === "excel" || category === "powerpoint")
+      ? "office"
+      : isGoogleDoc
+        ? "pdf"
+        : undefined;
+
+  const triggerTrackedDownload = () => {
+    void startDownload({
+      driveId: item.driveId,
+      name: item.name,
+      sizeBytes: item.sizeBytes,
+      exportMode,
+    });
+  };
+
   return (
     <div
       role="dialog"
@@ -160,15 +178,15 @@ export function PreviewModal({ item, onClose }: PreviewModalProps) {
             </a>
           )}
           {downloadUrl && (
-            <a
-              href={downloadUrl}
-              download={item.name}
+            <button
+              type="button"
+              onClick={triggerTrackedDownload}
               className="btn btn-primary"
-              style={{ height: 32, padding: "0 12px", fontSize: 12, textDecoration: "none" }}
+              style={{ height: 32, padding: "0 12px", fontSize: 12 }}
             >
               <Download size={14} />
               <span>Download</span>
-            </a>
+            </button>
           )}
           <button
             type="button"
@@ -198,7 +216,12 @@ export function PreviewModal({ item, onClose }: PreviewModalProps) {
             }
           >
             {category === "pdf" && (
-              <PdfViewer url={streamUrl} downloadUrl={downloadUrl} fileName={item.name} />
+              <PdfViewer
+                url={streamUrl}
+                downloadUrl={downloadUrl}
+                fileName={item.name}
+                onDownload={triggerTrackedDownload}
+              />
             )}
             {(category === "word" || category === "excel" || category === "powerpoint") && (
               <OfficeViewer url={streamUrl} kind={category} name={item.name} />

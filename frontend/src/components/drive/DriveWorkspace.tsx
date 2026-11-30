@@ -70,7 +70,7 @@ export function DriveWorkspace({
   const { api, user } = useAuth();
   const { pushToast } = useToast();
   const { clipboard, setClipboard } = useClipboard();
-  const { enqueueUploads } = useTransfer();
+  const { enqueueUploads, startDownload } = useTransfer();
 
   const [items, setItems] = useState<DriveItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -357,20 +357,13 @@ export function DriveWorkspace({
   const handleDownload = useCallback(
     async (item: DriveItem) => {
       if (item.isFolder) return;
-      try {
-        const ticket = await api.createStreamTicket(item.driveId);
-        const url = api.buildStreamUrl(item.driveId, ticket, { download: true });
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = item.name;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : "Download failed", "error");
-      }
+      await startDownload({
+        driveId: item.driveId,
+        name: item.name,
+        sizeBytes: item.sizeBytes,
+      });
     },
-    [api, pushToast]
+    [startDownload]
   );
 
   const handleSoftDeleteSelection = useCallback(async () => {
