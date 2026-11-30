@@ -27,6 +27,7 @@ export interface ContextMenuState {
 
 interface ContextMenuProps {
   menu: ContextMenuState | null;
+  selectedItems?: DriveItem[];
   isTrashView: boolean;
   hasClipboard: boolean;
   userEmail?: string;
@@ -34,16 +35,16 @@ interface ContextMenuProps {
   onClose: () => void;
   onOpen: (item: DriveItem) => void;
   onPreview: (item: DriveItem) => void;
-  onDownload: (item: DriveItem) => void;
+  onDownload: (item?: DriveItem) => void;
   onRename: (item: DriveItem) => void;
   onMove: () => void;
   onCopy: () => void;
   onCut: () => void;
   onPaste: () => void;
   onDelete: () => void;
-  onRestore: (item: DriveItem) => void;
-  onPermanentDelete: (item: DriveItem) => void;
-  onDetails: (item: DriveItem) => void;
+  onRestore: (item?: DriveItem) => void;
+  onPermanentDelete: (item?: DriveItem) => void;
+  onDetails: () => void;
   onShare: (item: DriveItem) => void;
   onCopyLink: (item: DriveItem) => void;
   onVersionHistory: (item: DriveItem) => void;
@@ -52,6 +53,7 @@ interface ContextMenuProps {
 
 export function ContextMenu({
   menu,
+  selectedItems,
   isTrashView,
   hasClipboard,
   userEmail,
@@ -77,11 +79,28 @@ export function ContextMenu({
   if (!menu) return null;
 
   const item = menu.item;
-  const canMutate = item ? canUserMutateItem(item, userEmail, userRole) : false;
+  const activeTargets: DriveItem[] =
+    selectedItems && selectedItems.length > 0
+      ? selectedItems
+      : item
+        ? [item]
+        : [];
+  const effectiveCount = Math.max(menu.selectedCount, activeTargets.length);
+  const isMulti = effectiveCount > 1;
+  const countSuffix = isMulti ? ` (${effectiveCount})` : "";
+
+  const canMutateItem = item ? canUserMutateItem(item, userEmail, userRole) : false;
+  const allTargetsMutable =
+    activeTargets.length > 0 &&
+    activeTargets.every((t) => canUserMutateItem(t, userEmail, userRole));
+  const anyTargetMutable = activeTargets.some((t) =>
+    canUserMutateItem(t, userEmail, userRole)
+  );
+  const downloadableCount = activeTargets.filter((t) => !t.isFolder).length;
   const isAdmin = userRole === "admin" || userRole === "super_admin";
 
   const clampedX = Math.min(menu.x, window.innerWidth - 236);
-  const clampedY = Math.min(menu.y, window.innerHeight - 380);
+  const clampedY = Math.min(menu.y, window.innerHeight - 400);
 
   const Row = ({
     label,
@@ -129,6 +148,10 @@ export function ContextMenu({
     <div style={{ height: 1, background: "var(--as-border)", margin: "4px 0" }} />
   );
 
+  const primaryStarAnchor = item ?? activeTargets[0] ?? null;
+  const allSelectedStarred =
+    activeTargets.length > 0 && activeTargets.every((t) => t.starred);
+
   return (
     <div
       style={{ position: "fixed", inset: 0, zIndex: 80 }}
@@ -145,7 +168,7 @@ export function ContextMenu({
           position: "fixed",
           left: Math.max(8, clampedX),
           top: Math.max(8, clampedY),
-          width: 228,
+          width: 232,
           background: "var(--as-bg-surface)",
           border: "1px solid var(--as-border)",
           borderRadius: "var(--as-radius-md)",
@@ -153,64 +176,82 @@ export function ContextMenu({
           padding: 6,
         }}
       >
-        {!item ? (
-          <>
-            <Row
-              label="Paste here"
-              shortcut="Ctrl+V"
-              icon={Clipboard}
-              disabled={!hasClipboard}
-              onClick={onPaste}
-            />
-          </>
-        ) : isTrashView ? (
-          <>
-            <Row label="Restore" icon={RotateCcw} onClick={() => onRestore(item)} />
-            {isAdmin && (
+        {isTrashView ? (
+          effectiveCount === 0 ? (
+            <div style={{ padding: "8px 10px", fontSize: 12, color: "var(--as-text-muted)" }}>
+              No items selected
+            </div>
+          ) : (
+            <>
               <Row
-                label="Delete forever"
-                icon={Trash2}
-                danger
-                onClick={() => onPermanentDelete(item)}
+                label={`Restore${countSuffix}`}
+                icon={RotateCcw}
+                onClick={() => onRestore(item ?? undefined)}
+              />
+              {isAdmin && (
+                <Row
+                  label={`Delete forever${countSuffix}`}
+                  icon={Trash2}
+                  danger
+                  onClick={() => onPermanentDelete(item ?? undefined)}
+                />
+              )}
+              {!isMulti && item && (
+                <>
+                  <Divider />
+                  <Row label="Details & Properties" icon={Info} onClick={onDetails} />
+                </>
+              )}
+            </>
+          )
+        ) : !item && effectiveCount === 0 ? (
+          <Row
+            label="Paste here"
+            shortcut="Ctrl+V"
+            icon={Clipboard}
+            disabled={!hasClipboard}
+            onClick={onPaste}
+          />
+        ) : (
+          <>
+            {!isMulti && item && (
+              item.isFolder ? (
+                <Row label="Open" shortcut="Enter" icon={FolderOpen} onClick={() => onOpen(item)} />
+              ) : (
+                <Row label="Preview" shortcut="Enter" icon={Eye} onClick={() => onPreview(item)} />
+              )
+            )}
+            {downloadableCount > 0 && (
+              <Row
+                label={
+                  downloadableCount > 1 ? `Download (${downloadableCount})` : "Download"
+                }
+                icon={Download}
+                onClick={() => onDownload(item ?? undefined)}
               />
             )}
             <Divider />
-            <Row label="Details & Properties" icon={Info} onClick={() => onDetails(item)} />
-          </>
-        ) : (
-          <>
-            {item.isFolder ? (
-              <Row label="Open" shortcut="Enter" icon={FolderOpen} onClick={() => onOpen(item)} />
-            ) : (
-              <>
-                <Row label="Preview" shortcut="Enter" icon={Eye} onClick={() => onPreview(item)} />
-                <Row
-                  label={menu.selectedCount > 1 ? `Download (${menu.selectedCount})` : "Download"}
-                  icon={Download}
-                  onClick={() => onDownload(item)}
-                />
-              </>
+            {item && (
+              <Row
+                label="Rename"
+                shortcut="F2"
+                icon={Edit3}
+                disabled={!canMutateItem || isMulti}
+                onClick={() => onRename(item)}
+              />
             )}
-            <Divider />
             <Row
-              label="Rename"
-              shortcut="F2"
-              icon={Edit3}
-              disabled={!canMutate || menu.selectedCount > 1}
-              onClick={() => onRename(item)}
-            />
-            <Row
-              label="Move"
+              label={`Move${countSuffix}`}
               icon={FolderInput}
-              disabled={!canMutate}
+              disabled={!allTargetsMutable}
               onClick={onMove}
             />
-            <Row label="Copy" shortcut="Ctrl+C" icon={Copy} onClick={onCopy} />
+            <Row label={`Copy${countSuffix}`} shortcut="Ctrl+C" icon={Copy} onClick={onCopy} />
             <Row
-              label="Cut"
+              label={`Cut${countSuffix}`}
               shortcut="Ctrl+X"
               icon={Scissors}
-              disabled={!canMutate}
+              disabled={!allTargetsMutable}
               onClick={onCut}
             />
             <Row
@@ -221,38 +262,47 @@ export function ContextMenu({
               onClick={onPaste}
             />
             <Divider />
-            <Row
-              label={item.starred ? "Remove Star" : "Add Star"}
-              icon={Star}
-              onClick={() => onToggleStar(item)}
-            />
-            <Row
-              label="Share"
-              icon={Share2}
-              disabled={!canMutate}
-              onClick={() => onShare(item)}
-            />
-            <Row
-              label="Copy Link"
-              icon={Link2}
-              disabled={!item.publicShareLink && !canMutate}
-              onClick={() => onCopyLink(item)}
-            />
-            {!item.isFolder && (
+            {primaryStarAnchor && (
               <Row
-                label="Version History"
-                icon={History}
-                onClick={() => onVersionHistory(item)}
+                label={`${allSelectedStarred ? "Remove Star" : "Add Star"}${countSuffix}`}
+                icon={Star}
+                onClick={() => onToggleStar(primaryStarAnchor)}
               />
             )}
-            <Row label="Details & Properties" icon={Info} onClick={() => onDetails(item)} />
+            {item && (
+              <>
+                <Row
+                  label="Share"
+                  icon={Share2}
+                  disabled={!canMutateItem || isMulti}
+                  onClick={() => onShare(item)}
+                />
+                <Row
+                  label="Copy Link"
+                  icon={Link2}
+                  disabled={isMulti || (!item.publicShareLink && !canMutateItem)}
+                  onClick={() => onCopyLink(item)}
+                />
+                {!item.isFolder && (
+                  <Row
+                    label="Version History"
+                    icon={History}
+                    disabled={isMulti}
+                    onClick={() => onVersionHistory(item)}
+                  />
+                )}
+              </>
+            )}
+            {!isMulti && (
+              <Row label="Details & Properties" icon={Info} onClick={onDetails} />
+            )}
             <Divider />
             <Row
-              label="Delete"
+              label={`Delete${countSuffix}`}
               shortcut="Del"
               icon={Trash2}
               danger
-              disabled={!canMutate}
+              disabled={!anyTargetMutable}
               onClick={onDelete}
             />
           </>

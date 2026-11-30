@@ -806,4 +806,253 @@ describe("Stabilization pass frontend guarantees", () => {
     expect(formatCountdown(3912)).toBe("1:05:12");
     expect(formatCountdown(null)).toBe("--:--");
   });
+
+  it("supports multi-select Ctrl+A + right-click Delete forever / Restore in Trash and batch Star/Download across Drive & Starred", async () => {
+    const { MemoryRouter, Route, Routes } = await import("react-router-dom");
+    const { ClipboardProvider } = await import("../src/context/ClipboardContext");
+    const { DriveWorkspace } = await import("../src/components/drive/DriveWorkspace");
+    const { ContextMenu } = await import("../src/components/drive/ContextMenu");
+    const AuthCtxMod = await import("../src/context/AuthContext");
+
+    const now = Date.now();
+    const makeItem = (overrides: Partial<DriveItem> & { driveId: string; name: string }): DriveItem => ({
+      extension: overrides.isFolder ? "" : "pdf",
+      mimeType: overrides.isFolder ? "application/vnd.google-apps.folder" : "application/pdf",
+      isFolder: false,
+      parentId: "root",
+      driveSpaceId: null,
+      sizeBytes: overrides.isFolder ? 0 : 1024,
+      md5Checksum: null,
+      createdTime: now,
+      modifiedTime: now,
+      uploadedBy: "inboxashikulislam@gmail.com",
+      isTrashed: false,
+      trashedBy: null,
+      trashedAt: null,
+      webViewLink: null,
+      webContentLink: null,
+      thumbnailLink: null,
+      hasThumbnail: false,
+      syncedAt: now,
+      starred: false,
+      publicShareLink: null,
+      ...overrides,
+    });
+
+    const trashedFolder = makeItem({
+      driveId: "tf_1",
+      name: "Old Folder",
+      isFolder: true,
+      isTrashed: true,
+      trashedBy: "inboxashikulislam@gmail.com",
+    });
+    const trashedChild = makeItem({
+      driveId: "tf_child",
+      name: "Nested.pdf",
+      parentId: "tf_1",
+      isTrashed: true,
+      trashedBy: "inboxashikulislam@gmail.com",
+    });
+    const trashedStandalone = makeItem({
+      driveId: "t_2",
+      name: "Report.pdf",
+      isTrashed: true,
+      trashedBy: "inboxashikulislam@gmail.com",
+    });
+    const trashedStandalone2 = makeItem({
+      driveId: "t_3",
+      name: "Photo.png",
+      extension: "png",
+      mimeType: "image/png",
+      isTrashed: true,
+      trashedBy: "inboxashikulislam@gmail.com",
+    });
+
+    const permanentDeleteItem = vi.fn().mockResolvedValue(undefined);
+    const restoreTrashItem = vi.fn().mockResolvedValue(undefined);
+    const setStarred = vi.fn().mockResolvedValue(undefined);
+
+    const mockAuthVal = {
+      user: {
+        email: "inboxashikulislam@gmail.com",
+        name: "Ashikul",
+        avatarUrl: "",
+        role: "super_admin" as const,
+      },
+      logout: vi.fn(),
+      api: {
+        listTrash: vi.fn().mockResolvedValue({
+          items: [trashedFolder, trashedChild, trashedStandalone, trashedStandalone2],
+          total: 4,
+          totalStorageUsedBytes: 3072,
+        }),
+        listStarred: vi.fn().mockResolvedValue({
+          items: [
+            makeItem({ driveId: "s_1", name: "StarA.pdf", starred: true }),
+            makeItem({ driveId: "s_2", name: "StarB.pdf", starred: true }),
+          ],
+          total: 2,
+          totalStorageUsedBytes: 2048,
+        }),
+        permanentDeleteItem,
+        restoreTrashItem,
+        setStarred,
+        syncNow: vi.fn().mockResolvedValue({ upserted: 0, removed: 0 }),
+      },
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>;
+
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue(mockAuthVal);
+
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    const origRect = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, value: 600 });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 1024 });
+    HTMLElement.prototype.getBoundingClientRect = () =>
+      ({ width: 1024, height: 600, top: 0, left: 0, bottom: 600, right: 1024, x: 0, y: 0, toJSON: () => ({}) });
+
+    try {
+      // 1. Trash: Ctrl+A selects all 4 items -> right-click any item -> "Delete forever (4)" deletes all top-level items (skipping redundant child of deleted folder)
+      const { unmount } = render(
+        <ThemeProvider>
+          <ToastProvider>
+            <ClipboardProvider>
+              <TransferProvider>
+                <MemoryRouter initialEntries={["/trash"]}>
+                  <Routes>
+                    <Route
+                      path="/trash"
+                      element={
+                        <DriveWorkspace
+                          mode="trash"
+                          onOpenPreview={vi.fn()}
+                          onOpenAdminPanel={vi.fn()}
+                        />
+                      }
+                    />
+                  </Routes>
+                </MemoryRouter>
+              </TransferProvider>
+            </ClipboardProvider>
+          </ToastProvider>
+        </ThemeProvider>
+      );
+
+      const firstRow = await screen.findByText("Old Folder");
+      fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+      expect(await screen.findByText("4 selected")).toBeInTheDocument();
+
+      fireEvent.contextMenu(firstRow);
+      const delForeverBtn = await screen.findByRole("button", { name: "Delete forever (4)" });
+      fireEvent.click(delForeverBtn);
+
+      await waitFor(() => {
+        expect(permanentDeleteItem).toHaveBeenCalledTimes(3);
+      });
+      expect(permanentDeleteItem).toHaveBeenCalledWith("tf_1");
+      expect(permanentDeleteItem).toHaveBeenCalledWith("t_2");
+      expect(permanentDeleteItem).toHaveBeenCalledWith("t_3");
+      // Child inside tf_1 is deduplicated because deleting tf_1 already removes tf_child
+      expect(permanentDeleteItem).not.toHaveBeenCalledWith("tf_child");
+
+      // 2. Trash: Ctrl+A -> right-click -> "Restore (4)" restores all top-level items at once
+      fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+      fireEvent.contextMenu(await screen.findByText("Report.pdf"));
+      const restoreBtn = await screen.findByRole("button", { name: "Restore (4)" });
+      fireEvent.click(restoreBtn);
+
+      await waitFor(() => {
+        expect(restoreTrashItem).toHaveBeenCalledTimes(3);
+      });
+      unmount();
+
+      // 3. Starred: Ctrl+A -> right-click -> "Remove Star (2)" unstars BOTH items
+      const starredRender = render(
+        <ThemeProvider>
+          <ToastProvider>
+            <ClipboardProvider>
+              <TransferProvider>
+                <MemoryRouter initialEntries={["/starred"]}>
+                  <Routes>
+                    <Route
+                      path="/starred"
+                      element={
+                        <DriveWorkspace
+                          mode="starred"
+                          onOpenPreview={vi.fn()}
+                          onOpenAdminPanel={vi.fn()}
+                        />
+                      }
+                    />
+                  </Routes>
+                </MemoryRouter>
+              </TransferProvider>
+            </ClipboardProvider>
+          </ToastProvider>
+        </ThemeProvider>
+      );
+
+      const starA = await screen.findByText("StarA.pdf");
+      fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+      fireEvent.contextMenu(starA);
+      const unstarBtn = await screen.findByRole("button", { name: "Remove Star (2)" });
+      fireEvent.click(unstarBtn);
+
+      await waitFor(() => {
+        expect(setStarred).toHaveBeenCalledWith("s_1", false);
+        expect(setStarred).toHaveBeenCalledWith("s_2", false);
+      });
+      starredRender.unmount();
+
+      // 4. ContextMenu on mixed folder + files multi-selection still shows exact downloadable count and disables single-item-only actions
+      const folderItem = makeItem({ driveId: "f_dir", name: "Docs", isFolder: true });
+      const file1 = makeItem({ driveId: "f_1", name: "A.pdf" });
+      const file2 = makeItem({ driveId: "f_2", name: "B.pdf" });
+      const noop = vi.fn();
+
+      render(
+        <ContextMenu
+          menu={{ x: 20, y: 20, item: folderItem, selectedCount: 3 }}
+          selectedItems={[folderItem, file1, file2]}
+          isTrashView={false}
+          hasClipboard={false}
+          userEmail="inboxashikulislam@gmail.com"
+          userRole="super_admin"
+          onClose={noop}
+          onOpen={noop}
+          onPreview={noop}
+          onDownload={noop}
+          onRename={noop}
+          onMove={noop}
+          onCopy={noop}
+          onCut={noop}
+          onPaste={noop}
+          onDelete={noop}
+          onRestore={noop}
+          onPermanentDelete={noop}
+          onDetails={noop}
+          onShare={noop}
+          onCopyLink={noop}
+          onVersionHistory={noop}
+          onToggleStar={noop}
+        />
+      );
+
+      expect(screen.getByRole("button", { name: "Download (2)" })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: "Move (3)" })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /Delete \(3\)/ })).not.toBeDisabled();
+      expect(screen.getByRole("button", { name: /Rename/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Share" })).toBeDisabled();
+    } finally {
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", origClientWidth);
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, "offsetWidth", origOffsetWidth);
+      HTMLElement.prototype.getBoundingClientRect = origRect;
+    }
+  });
 });

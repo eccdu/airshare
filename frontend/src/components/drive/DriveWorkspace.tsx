@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { ApiError } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { useClipboard } from "../../context/ClipboardContext";
 import { useToast } from "../../context/ToastContext";
@@ -58,6 +59,45 @@ const DEFAULT_FILTERS: SearchFilters = {
   scopeCurrentFolder: false,
 };
 
+/**
+ * Filters out any item whose ancestor folder is already included in the same batch.
+ * Prevents redundant API calls (and spurious 404s) when soft-deleting, restoring,
+ * or permanently deleting a parent folder alongside its descendants (e.g. Ctrl+A in Trash or Search).
+ */
+function dedupeBatchDescendants(targets: DriveItem[]): DriveItem[] {
+  const byId = new Map(targets.map((t) => [t.driveId, t]));
+  return targets.filter((item) => {
+    let parentId = item.parentId;
+    const seen = new Set<string>([item.driveId]);
+    let hops = 0;
+    while (parentId && hops < 32 && !seen.has(parentId)) {
+      if (byId.has(parentId)) return false;
+      seen.add(parentId);
+      parentId = byId.get(parentId)?.parentId || "";
+      hops++;
+    }
+    return true;
+  });
+}
+
+async function runWithConcurrency<T>(
+  list: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (list.length === 0) return;
+  const workerCount = Math.max(1, Math.min(limit, list.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < list.length) {
+        const idx = cursor++;
+        await worker(list[idx]!);
+      }
+    })
+  );
+}
+
 export function DriveWorkspace({
   mode,
   onOpenPreview,
@@ -82,8 +122,12 @@ export function DriveWorkspace({
   const [syncing, setSyncing] = useState(false);
 
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
-    const saved = window.localStorage.getItem("airshare_view_mode") as ViewMode | null;
-    return saved || "grid";
+    try {
+      const saved = window.localStorage?.getItem("airshare_view_mode") as ViewMode | null;
+      return saved || "grid";
+    } catch {
+      return "grid";
+    }
   });
   const [sortField, setSortField] = useState<SortField>("name");
   const [sortOrder, setSortOrder] = useState<SortOrder>("asc");
@@ -386,30 +430,145 @@ export function DriveWorkspace({
     [enqueueDownloads, handleDownload, selectedItems]
   );
 
+  const resolveBatchTargets = useCallback(
+    (fallbackItem?: DriveItem): DriveItem[] => {
+      if (
+        selectedItems.length > 0 &&
+        (!fallbackItem || selectedIds.has(fallbackItem.driveId))
+      ) {
+        return selectedItems;
+      }
+      return fallbackItem ? [fallbackItem] : [];
+    },
+    [selectedIds, selectedItems]
+  );
+
   const handleSoftDeleteSelection = useCallback(async () => {
     if (selectedItems.length === 0 || mode === "trash") return;
+    const targets = dedupeBatchDescendants(selectedItems);
+    if (targets.length > 3) {
+      pushToast(`Moving ${targets.length} items to Trash…`, "info");
+    }
     let deletedCount = 0;
-    for (const item of selectedItems) {
+    await runWithConcurrency(targets, 4, async (item) => {
       if (!canUserMutateItem(item, user?.email, user?.role)) {
         pushToast(
           `Cannot delete "${item.name}": read-only for regular users`,
           "error"
         );
-        continue;
+        return;
       }
       try {
         await api.softDeleteItem(item.driveId);
         deletedCount++;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          deletedCount++;
+          return;
+        }
         pushToast(err instanceof Error ? err.message : `Failed to delete ${item.name}`, "error");
       }
-    }
+    });
     if (deletedCount > 0) {
       pushToast(`Moved ${deletedCount} item(s) to Trash`, "info");
       clearSelection();
       void fetchItems(0, false);
     }
   }, [api, clearSelection, fetchItems, mode, pushToast, selectedItems, user?.email, user?.role]);
+
+  const handleRestoreSelection = useCallback(
+    async (fallbackItem?: DriveItem) => {
+      const rawTargets = resolveBatchTargets(fallbackItem);
+      if (rawTargets.length === 0) return;
+      const targets = dedupeBatchDescendants(rawTargets);
+      if (targets.length > 3) {
+        pushToast(`Restoring ${rawTargets.length} items…`, "info");
+      }
+      let restoredCount = 0;
+      await runWithConcurrency(targets, 4, async (item) => {
+        try {
+          await api.restoreTrashItem(item.driveId);
+          restoredCount++;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            restoredCount++;
+            return;
+          }
+          pushToast(
+            err instanceof Error ? err.message : `Failed to restore "${item.name}"`,
+            "error"
+          );
+        }
+      });
+      if (restoredCount > 0) {
+        pushToast(
+          restoredCount === 1 && targets.length === 1
+            ? `Restored "${targets[0]!.name}"`
+            : `Restored ${rawTargets.length} item(s)`,
+          "success"
+        );
+        clearSelection();
+        void fetchItems(0, false);
+      }
+    },
+    [api, clearSelection, fetchItems, pushToast, resolveBatchTargets]
+  );
+
+  const handlePermanentDeleteSelection = useCallback(
+    async (fallbackItem?: DriveItem) => {
+      if (user?.role !== "admin" && user?.role !== "super_admin") {
+        pushToast("Only Admins and Super Admin can permanently delete items", "error");
+        return;
+      }
+      const rawTargets = resolveBatchTargets(fallbackItem);
+      if (rawTargets.length === 0) return;
+      const targets = dedupeBatchDescendants(rawTargets);
+      if (targets.length > 3) {
+        pushToast(`Permanently deleting ${rawTargets.length} items…`, "info");
+      }
+      let deletedCount = 0;
+      await runWithConcurrency(targets, 4, async (item) => {
+        try {
+          await api.permanentDeleteItem(item.driveId);
+          deletedCount++;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            deletedCount++;
+            return;
+          }
+          pushToast(
+            err instanceof Error
+              ? err.message
+              : `Failed to permanently delete "${item.name}"`,
+            "error"
+          );
+        }
+      });
+      if (deletedCount > 0) {
+        pushToast(
+          deletedCount === 1 && targets.length === 1
+            ? `Permanently deleted "${targets[0]!.name}"`
+            : `Permanently deleted ${rawTargets.length} item(s)`,
+          "info"
+        );
+        clearSelection();
+        void fetchItems(0, false);
+      }
+    },
+    [api, clearSelection, fetchItems, pushToast, resolveBatchTargets, user?.role]
+  );
+
+  const handleOpenMoveSelection = useCallback(() => {
+    if (selectedItems.length === 0) return;
+    const blocked = selectedItems.find(
+      (i) => !canUserMutateItem(i, user?.email, user?.role)
+    );
+    if (blocked) {
+      pushToast(`Cannot move "${blocked.name}": read-only`, "error");
+      return;
+    }
+    setMoveTargets(selectedItems);
+  }, [pushToast, selectedItems, user?.email, user?.role]);
 
   const handleCopy = useCallback(() => {
     if (selectedItems.length === 0 || mode === "trash") return;
@@ -433,38 +592,51 @@ export function DriveWorkspace({
   const handlePaste = useCallback(async () => {
     if (!clipboard || clipboard.items.length === 0 || mode !== "drive") return;
     const destId = currentFolderId;
-    try {
-      for (const item of clipboard.items) {
+    let succeededCount = 0;
+    for (const item of clipboard.items) {
+      try {
         if (clipboard.mode === "copy") {
           await api.copyItem(item.driveId, destId);
         } else {
           await api.moveItem(item.driveId, destId);
         }
+        succeededCount++;
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : `Failed to paste "${item.name}"`,
+          "error"
+        );
       }
+    }
+    if (succeededCount > 0) {
       pushToast(
         clipboard.mode === "copy"
-          ? `Pasted ${clipboard.items.length} copied item(s)`
-          : `Moved ${clipboard.items.length} item(s)`,
+          ? `Pasted ${succeededCount} copied item(s)`
+          : `Moved ${succeededCount} item(s)`,
         "success"
       );
-      if (clipboard.mode === "cut") setClipboard(null);
+      if (clipboard.mode === "cut" && succeededCount === clipboard.items.length) {
+        setClipboard(null);
+      }
       void fetchItems(0, false);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Paste failed", "error");
     }
   }, [api, clipboard, currentFolderId, fetchItems, mode, pushToast, setClipboard]);
 
   const handleDropMove = useCallback(
     async (itemIds: string[], targetFolderId: string) => {
-      try {
-        for (const id of itemIds) {
+      let movedCount = 0;
+      for (const id of itemIds) {
+        try {
           await api.moveItem(id, targetFolderId);
+          movedCount++;
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Move failed", "error");
         }
-        pushToast(`Moved ${itemIds.length} item(s)`, "success");
+      }
+      if (movedCount > 0) {
+        pushToast(`Moved ${movedCount} item(s)`, "success");
         clearSelection();
         void fetchItems(0, false);
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : "Move failed", "error");
       }
     },
     [api, clearSelection, fetchItems, pushToast]
@@ -473,17 +645,66 @@ export function DriveWorkspace({
   const handleToggleStar = useCallback(
     async (item: DriveItem) => {
       try {
-        await api.setStarred(item.driveId, !item.starred);
+        const nextStarred = !item.starred;
+        await api.setStarred(item.driveId, nextStarred);
         setItems((prev) =>
-          prev.map((x) =>
-            x.driveId === item.driveId ? { ...x, starred: !item.starred } : x
-          )
+          mode === "starred" && !nextStarred
+            ? prev.filter((x) => x.driveId !== item.driveId)
+            : prev.map((x) =>
+                x.driveId === item.driveId ? { ...x, starred: nextStarred } : x
+              )
         );
       } catch (err) {
         pushToast(err instanceof Error ? err.message : "Failed to update star", "error");
       }
     },
-    [api, pushToast]
+    [api, mode, pushToast]
+  );
+
+  const handleToggleStarSelection = useCallback(
+    async (clickedItem: DriveItem) => {
+      const targets = resolveBatchTargets(clickedItem);
+      if (targets.length <= 1) {
+        await handleToggleStar(clickedItem);
+        return;
+      }
+      const nextStarred = !targets.every((t) => t.starred);
+      const updatedIds = new Set<string>();
+      await runWithConcurrency(targets, 4, async (target) => {
+        if (target.starred === nextStarred) {
+          updatedIds.add(target.driveId);
+          return;
+        }
+        try {
+          await api.setStarred(target.driveId, nextStarred);
+          updatedIds.add(target.driveId);
+        } catch (err) {
+          pushToast(
+            err instanceof Error ? err.message : `Failed to update star on "${target.name}"`,
+            "error"
+          );
+        }
+      });
+      if (updatedIds.size > 0) {
+        setItems((prev) =>
+          mode === "starred" && !nextStarred
+            ? prev.filter((x) => !updatedIds.has(x.driveId))
+            : prev.map((x) =>
+                updatedIds.has(x.driveId) ? { ...x, starred: nextStarred } : x
+              )
+        );
+        if (mode === "starred" && !nextStarred) {
+          clearSelection();
+        }
+        pushToast(
+          nextStarred
+            ? `Added ${updatedIds.size} item(s) to Starred`
+            : `Removed ${updatedIds.size} item(s) from Starred`,
+          "info"
+        );
+      }
+    },
+    [api, clearSelection, handleToggleStar, mode, pushToast, resolveBatchTargets]
   );
 
   const handleCopyLink = useCallback(
@@ -620,7 +841,11 @@ export function DriveWorkspace({
       viewMode={viewMode}
       onViewModeChange={(next) => {
         setViewMode(next);
-        window.localStorage.setItem("airshare_view_mode", next);
+        try {
+          window.localStorage?.setItem("airshare_view_mode", next);
+        } catch {
+          // ignore storage restrictions
+        }
       }}
       sortField={sortField}
       sortOrder={sortOrder}
@@ -710,18 +935,7 @@ export function DriveWorkspace({
                   className="icon-btn"
                   style={{ width: 28, height: 28 }}
                   title="Restore"
-                  onClick={async () => {
-                    try {
-                      for (const it of selectedItems) {
-                        await api.restoreTrashItem(it.driveId);
-                      }
-                      pushToast("Restored selected item(s)", "success");
-                      clearSelection();
-                      void fetchItems(0, false);
-                    } catch (err) {
-                      pushToast(err instanceof Error ? err.message : "Restore failed", "error");
-                    }
-                  }}
+                  onClick={() => void handleRestoreSelection()}
                 >
                   <RotateCcw size={15} />
                 </button>
@@ -731,21 +945,7 @@ export function DriveWorkspace({
                     className="icon-btn"
                     style={{ width: 28, height: 28, color: "var(--as-danger)" }}
                     title="Delete forever"
-                    onClick={async () => {
-                      try {
-                        for (const it of selectedItems) {
-                          await api.permanentDeleteItem(it.driveId);
-                        }
-                        pushToast("Permanently deleted item(s)", "info");
-                        clearSelection();
-                        void fetchItems(0, false);
-                      } catch (err) {
-                        pushToast(
-                          err instanceof Error ? err.message : "Permanent delete failed",
-                          "error"
-                        );
-                      }
-                    }}
+                    onClick={() => void handlePermanentDeleteSelection()}
                   >
                     <Trash2 size={15} />
                   </button>
@@ -782,16 +982,7 @@ export function DriveWorkspace({
                   className="icon-btn"
                   style={{ width: 28, height: 28 }}
                   title="Move"
-                  onClick={() => {
-                    const blocked = selectedItems.find(
-                      (i) => !canUserMutateItem(i, user?.email, user?.role)
-                    );
-                    if (blocked) {
-                      pushToast(`Cannot move "${blocked.name}": read-only`, "error");
-                    } else {
-                      setMoveTargets(selectedItems);
-                    }
-                  }}
+                  onClick={handleOpenMoveSelection}
                 >
                   <FolderInput size={15} />
                 </button>
@@ -1020,6 +1211,7 @@ export function DriveWorkspace({
 
       <ContextMenu
         menu={contextMenu}
+        selectedItems={selectedItems}
         isTrashView={mode === "trash"}
         hasClipboard={Boolean(clipboard && clipboard.items.length > 0)}
         userEmail={user?.email}
@@ -1029,34 +1221,18 @@ export function DriveWorkspace({
         onPreview={onOpenPreview}
         onDownload={(item) => void handleDownloadSelection(item)}
         onRename={(item) => setRenameTarget(item)}
-        onMove={() => setMoveTargets(selectedItems)}
+        onMove={handleOpenMoveSelection}
         onCopy={handleCopy}
         onCut={handleCut}
         onPaste={() => void handlePaste()}
         onDelete={() => void handleSoftDeleteSelection()}
-        onRestore={async (item) => {
-          try {
-            await api.restoreTrashItem(item.driveId);
-            pushToast(`Restored "${item.name}"`, "success");
-            void fetchItems(0, false);
-          } catch (err) {
-            pushToast(err instanceof Error ? err.message : "Restore failed", "error");
-          }
-        }}
-        onPermanentDelete={async (item) => {
-          try {
-            await api.permanentDeleteItem(item.driveId);
-            pushToast(`Permanently deleted "${item.name}"`, "info");
-            void fetchItems(0, false);
-          } catch (err) {
-            pushToast(err instanceof Error ? err.message : "Permanent delete failed", "error");
-          }
-        }}
+        onRestore={(item) => void handleRestoreSelection(item)}
+        onPermanentDelete={(item) => void handlePermanentDeleteSelection(item)}
         onDetails={() => setDetailsOpen(true)}
         onShare={(item) => setShareTarget(item)}
         onCopyLink={(item) => void handleCopyLink(item)}
         onVersionHistory={(item) => setVersionsTarget(item)}
-        onToggleStar={(item) => void handleToggleStar(item)}
+        onToggleStar={(item) => void handleToggleStarSelection(item)}
       />
 
       <NewFolderModal

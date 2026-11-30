@@ -106,7 +106,8 @@ export function ItemGrid({
       onColumnsChange?.(count);
     };
 
-    computeCols(el.clientWidth);
+    computeCols(el.clientWidth || 1024);
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) computeCols(entry.contentRect.width);
     });
