@@ -99,9 +99,10 @@ export function ItemGrid({
     if (!el) return;
 
     const computeCols = (width: number) => {
-      const minCard = large ? 250 : 196;
+      const isNarrow = width < 520;
+      const minCard = large ? (isNarrow ? 156 : 250) : isNarrow ? 152 : 196;
       const gap = 12;
-      const count = Math.max(1, Math.floor((width - 32 + gap) / (minCard + gap)));
+      const count = Math.max(1, Math.floor((width - 24 + gap) / (minCard + gap)));
       setColumns(count);
       onColumnsChange?.(count);
     };

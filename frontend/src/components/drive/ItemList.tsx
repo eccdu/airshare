@@ -55,13 +55,9 @@ export function ItemList({
     <div style={{ width: "100%", padding: "0 16px" }}>
       {/* Table Header */}
       <div
+        className="as-itemlist-grid"
         style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(200px, 2.5fr) minmax(130px, 1.2fr) 110px 90px 72px",
-          gap: 12,
           height: 36,
-          alignItems: "center",
-          padding: "0 12px",
           borderBottom: "1px solid var(--as-border)",
           fontSize: 12,
           fontWeight: 500,
@@ -100,6 +96,7 @@ export function ItemList({
               role="row"
               tabIndex={0}
               draggable={!item.isTrashed}
+              className="as-itemlist-grid"
               onClick={(e) => {
                 e.stopPropagation();
                 onItemClick(item.driveId, e);
@@ -171,12 +168,6 @@ export function ItemList({
                 width: "100%",
                 height: rowHeight,
                 transform: `translateY(${vRow.start}px)`,
-                display: "grid",
-                gridTemplateColumns:
-                  "minmax(200px, 2.5fr) minmax(130px, 1.2fr) 110px 90px 72px",
-                gap: 12,
-                alignItems: "center",
-                padding: "0 12px",
                 borderBottom: "1px solid var(--as-border)",
                 background: isDropHover
                   ? "var(--as-primary-soft)"

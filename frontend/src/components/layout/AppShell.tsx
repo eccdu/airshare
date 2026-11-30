@@ -53,10 +53,11 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
 
   return (
     <div style={{ display: "flex", height: "100%", width: "100%", overflow: "hidden" }}>
-      <div className="desktop-sidebar-wrap">
+      <div className={`desktop-sidebar-wrap${desktopSidebarOpen ? "" : " collapsed"}`}>
         <Sidebar
           onNewFolder={onNewFolder}
           onUploadFiles={onUploadFiles}
@@ -74,6 +75,7 @@ export function AppShell({
         storageUsedBytes={storageUsedBytes}
         viewMode={viewMode}
         onViewModeChange={onViewModeChange}
+        onOpenAdminPanel={onOpenAdminPanel}
       />
 
       <div
@@ -101,6 +103,8 @@ export function AppShell({
           onRefreshSync={onRefreshSync}
           syncing={syncing}
           onOpenMobileNav={() => setMobileOpen(true)}
+          desktopSidebarOpen={desktopSidebarOpen}
+          onToggleDesktopSidebar={() => setDesktopSidebarOpen((o) => !o)}
           onOpenAdminPanel={onOpenAdminPanel}
         />
         {filterBar}

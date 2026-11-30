@@ -143,31 +143,30 @@ export function AdminDashboardPage() {
 
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--as-bg-app)" }}>
-      <header
-        style={{
-          height: "var(--as-topbar-height)",
-          padding: "0 20px",
-          background: "var(--as-bg-surface)",
-          borderBottom: "1px solid var(--as-border)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+      <header className="as-page-header">
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
           <button
             type="button"
             className="btn btn-secondary"
-            style={{ height: 34 }}
+            style={{ height: 34, padding: "0 10px", flexShrink: 0 }}
             onClick={() => navigate("/drive/root")}
+            aria-label="Back to Drive"
           >
-            <ArrowLeft size={15} />
-            <span>Back to Drive</span>
+            <ArrowLeft size={15} strokeWidth={1.5} />
+            <span className="hide-sm">Back to Drive</span>
           </button>
-          <div>
-            <h1 style={{ margin: 0, fontSize: 17, fontWeight: 500 }}>
-              AirShare Admin Dashboard
+          <div style={{ minWidth: 0 }}>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: 16,
+                fontWeight: 500,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              AirShare Admin
             </h1>
             <span style={{ fontSize: 11, color: "var(--as-text-muted)" }}>
               Role: {isSuperAdmin ? "Super Admin" : "Admin"}
@@ -178,13 +177,15 @@ export function AdminDashboardPage() {
         <button
           type="button"
           className="btn btn-secondary"
-          style={{ height: 34 }}
+          style={{ height: 34, padding: "0 12px", fontSize: 12, flexShrink: 0 }}
           onClick={() => {
             clearAdminSession();
             navigate("/drive/root");
           }}
         >
-          Lock Admin Panel
+          <Lock size={14} strokeWidth={1.5} />
+          <span className="hide-sm">Lock Admin Panel</span>
+          <span className="mobile-only-flex">Lock</span>
         </button>
       </header>
 
@@ -263,29 +264,31 @@ export function AdminDashboardPage() {
                 <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--as-border)", fontWeight: 500 }}>
                   Most Active Users
                 </div>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                  <thead>
-                    <tr style={{ background: "var(--as-bg-rail)", textAlign: "left" }}>
-                      <th style={{ padding: "10px 16px", fontWeight: 500 }}>User</th>
-                      <th style={{ padding: "10px 16px", fontWeight: 500 }}>Uploads</th>
-                      <th style={{ padding: "10px 16px", fontWeight: 500 }}>Downloads</th>
-                      <th style={{ padding: "10px 16px", fontWeight: 500 }}>Total Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {stats.mostActiveUsers.map((u) => (
-                      <tr key={u.email} style={{ borderTop: "1px solid var(--as-border)" }}>
-                        <td style={{ padding: "10px 16px" }}>
-                          <div style={{ fontWeight: 500 }}>{u.name || u.email}</div>
-                          <div style={{ fontSize: 12, color: "var(--as-text-muted)" }}>{u.email}</div>
-                        </td>
-                        <td className="tabular-nums" style={{ padding: "10px 16px" }}>{u.totalUploads}</td>
-                        <td className="tabular-nums" style={{ padding: "10px 16px" }}>{u.totalDownloads}</td>
-                        <td className="tabular-nums" style={{ padding: "10px 16px", fontWeight: 500 }}>{u.activityCount}</td>
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                    <thead>
+                      <tr style={{ background: "var(--as-bg-rail)", textAlign: "left" }}>
+                        <th style={{ padding: "10px 16px", fontWeight: 500 }}>User</th>
+                        <th style={{ padding: "10px 16px", fontWeight: 500 }}>Uploads</th>
+                        <th style={{ padding: "10px 16px", fontWeight: 500 }}>Downloads</th>
+                        <th style={{ padding: "10px 16px", fontWeight: 500 }}>Total Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {stats.mostActiveUsers.map((u) => (
+                        <tr key={u.email} style={{ borderTop: "1px solid var(--as-border)" }}>
+                          <td style={{ padding: "10px 16px" }}>
+                            <div style={{ fontWeight: 500 }}>{u.name || u.email}</div>
+                            <div style={{ fontSize: 12, color: "var(--as-text-muted)" }}>{u.email}</div>
+                          </td>
+                          <td className="tabular-nums" style={{ padding: "10px 16px" }}>{u.totalUploads}</td>
+                          <td className="tabular-nums" style={{ padding: "10px 16px" }}>{u.totalDownloads}</td>
+                          <td className="tabular-nums" style={{ padding: "10px 16px", fontWeight: 500 }}>{u.activityCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </section>
             </>
           )}

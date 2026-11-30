@@ -49,19 +49,12 @@ export function DetailsDrawer({
   const canMutate = item ? canUserMutateItem(item, user?.email, user?.role) : false;
 
   return (
-    <aside
-      aria-label="File details and properties"
-      style={{
-        width: 312,
-        height: "100%",
-        borderLeft: "1px solid var(--as-border)",
-        background: "var(--as-bg-surface)",
-        display: "flex",
-        flexDirection: "column",
-        flexShrink: 0,
-        overflowY: "auto",
-      }}
-    >
+    <>
+      <div className="as-details-backdrop" onClick={onClose} aria-hidden="true" />
+      <aside
+        aria-label="File details and properties"
+        className="as-details-drawer"
+      >
       <div
         style={{
           height: 52,
@@ -215,6 +208,7 @@ export function DetailsDrawer({
           </dl>
         </div>
       )}
-    </aside>
+      </aside>
+    </>
   );
 }

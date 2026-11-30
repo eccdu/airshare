@@ -5,6 +5,7 @@ import { DriveWorkspace } from "./components/drive/DriveWorkspace";
 import { PreviewModal } from "./components/preview/PreviewModal";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ClipboardProvider } from "./context/ClipboardContext";
+import { PwaProvider } from "./context/PwaContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider, useToast } from "./context/ToastContext";
 import { TransferProvider } from "./context/TransferContext";
@@ -134,19 +135,21 @@ export function App() {
   return (
     <ThemeProvider>
       <ToastProvider>
-        <AuthProvider>
-          <ClipboardProvider>
-            <TransferProvider>
-              <HashRouter>
-                <Routes>
-                  <Route path="/login" element={<LoginPage />} />
-                  <Route path="/auth/callback" element={<AuthCallbackPage />} />
-                  <Route path="/*" element={<ProtectedRoutes />} />
-                </Routes>
-              </HashRouter>
-            </TransferProvider>
-          </ClipboardProvider>
-        </AuthProvider>
+        <PwaProvider>
+          <AuthProvider>
+            <ClipboardProvider>
+              <TransferProvider>
+                <HashRouter>
+                  <Routes>
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route path="/auth/callback" element={<AuthCallbackPage />} />
+                    <Route path="/*" element={<ProtectedRoutes />} />
+                  </Routes>
+                </HashRouter>
+              </TransferProvider>
+            </ClipboardProvider>
+          </AuthProvider>
+        </PwaProvider>
       </ToastProvider>
     </ThemeProvider>
   );

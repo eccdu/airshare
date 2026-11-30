@@ -2,13 +2,15 @@
   "id": "/airshare/",
   "name": "AirShare",
   "short_name": "AirShare",
-  "description": "Google Drive–backed workspace for ECC & Economics",
+  "description": "Google Drive-backed workspace for ECC & Economics",
   "start_url": "/airshare/",
   "scope": "/airshare/",
   "display": "standalone",
-  "background_color": "#FFFFFF",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#090D16",
   "theme_color": "#005A7E",
   "orientation": "any",
+  "prefer_related_applications": false,
   "categories": ["productivity", "utilities"],
   "icons": [
     {
@@ -24,10 +26,42 @@
       "purpose": "any"
     },
     {
-      "src": "/airshare/icon-512.png",
+      "src": "/airshare/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/airshare/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Home",
+      "short_name": "Home",
+      "url": "/airshare/#/drive/root",
+      "icons": [{ "src": "/airshare/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Starred",
+      "short_name": "Starred",
+      "url": "/airshare/#/starred",
+      "icons": [{ "src": "/airshare/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Activity",
+      "short_name": "Activity",
+      "url": "/airshare/#/activity",
+      "icons": [{ "src": "/airshare/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Trash",
+      "short_name": "Trash",
+      "url": "/airshare/#/trash",
+      "icons": [{ "src": "/airshare/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

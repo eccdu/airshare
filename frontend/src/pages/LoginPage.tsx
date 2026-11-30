@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { AlertCircle, ShieldCheck } from "lucide-react";
+import { AlertCircle, Download, ShieldCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { usePwa } from "../context/PwaContext";
 import { Footer } from "../components/layout/Footer";
 
 const ERROR_MESSAGES: Record<string, string> = {
@@ -15,6 +16,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 export function LoginPage() {
   const { api, startGoogleLogin } = useAuth();
+  const { isInstalled, installApp } = usePwa();
   const [searchParams] = useSearchParams();
   const [rememberMe, setRememberMe] = useState(true);
   const apiConfigured = api.isConfigured();
@@ -55,7 +57,7 @@ export function LoginPage() {
         >
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 24 }}>
             <img
-              src={`${import.meta.env.BASE_URL}logo.png`}
+              src={`${import.meta.env.BASE_URL}logo.jpg`}
               alt="AirShare"
               style={{
                 width: 44,
@@ -167,9 +169,21 @@ export function LoginPage() {
             <span>Keep me signed in for 90 days</span>
           </label>
 
+          {!isInstalled && (
+            <button
+              type="button"
+              onClick={() => void installApp()}
+              className="btn btn-secondary"
+              style={{ width: "100%", height: 38, marginTop: 12, fontSize: 13 }}
+            >
+              <Download size={15} strokeWidth={1.5} />
+              <span>Install App</span>
+            </button>
+          )}
+
           <div
             style={{
-              marginTop: 24,
+              marginTop: 20,
               paddingTop: 16,
               borderTop: "1px solid var(--as-border)",
               display: "flex",

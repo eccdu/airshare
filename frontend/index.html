@@ -2,16 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https: http://localhost:* http://127.0.0.1:*; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; font-src 'self' data:; frame-src 'self' https://drive.google.com https://docs.google.com; object-src 'none'; base-uri 'self';"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https: http://localhost:* http://127.0.0.1:*; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; font-src 'self' data:; worker-src 'self' blob:; manifest-src 'self'; frame-src 'self' https://drive.google.com https://docs.google.com; object-src 'none'; base-uri 'self';"
     />
-    <meta name="theme-color" content="#005A7E" />
+    <meta name="theme-color" content="#005A7E" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#10151C" media="(prefers-color-scheme: dark)" />
+    <meta name="application-name" content="AirShare" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="AirShare" />
     <meta name="description" content="AirShare — Secure Google Drive–backed institutional workspace" />
     <link rel="icon" href="/airshare/favicon.ico" />
-    <link rel="icon" type="image/png" href="/airshare/logo.png" />
-    <link rel="apple-touch-icon" href="/airshare/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/airshare/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/airshare/apple-touch-icon.png" />
     <link rel="manifest" href="/airshare/manifest.json" />
     <title>AirShare</title>
   </head>

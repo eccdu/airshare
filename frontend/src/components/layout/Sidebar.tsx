@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
   Activity,
+  CheckCircle2,
+  Download,
   FolderPlus,
   FolderUp,
   Home,
@@ -9,7 +11,9 @@ import {
   Star,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
+import { usePwa } from "../../context/PwaContext";
 import { formatBytes } from "../../utils/format";
 
 interface SidebarProps {
@@ -18,6 +22,10 @@ interface SidebarProps {
   onUploadFolder: (files: FileList) => void;
   storageUsedBytes?: number;
   onNavigate?: () => void;
+  variant?: "desktop" | "mobile";
+  onClose?: () => void;
+  headerExtra?: React.ReactNode;
+  extraSections?: React.ReactNode;
 }
 
 export function Sidebar({
@@ -26,7 +34,12 @@ export function Sidebar({
   onUploadFolder,
   storageUsedBytes = 0,
   onNavigate,
+  variant = "desktop",
+  onClose,
+  headerExtra,
+  extraSections,
 }: SidebarProps) {
+  const { canNativeInstall, isInstalled, installApp } = usePwa();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -49,19 +62,24 @@ export function Sidebar({
     { to: "/activity", label: "Activity", icon: Activity },
   ];
 
+  const isMobile = variant === "mobile";
+
   return (
     <aside
       aria-label="Primary navigation"
       style={{
-        width: "var(--as-sidebar-width)",
+        width: isMobile ? "100%" : "var(--as-sidebar-width)",
         height: "100%",
         background: "var(--as-bg-rail)",
-        borderRight: "1px solid var(--as-border)",
+        borderRight: isMobile ? "none" : "1px solid var(--as-border)",
         display: "flex",
         flexDirection: "column",
-        padding: "12px 12px 16px",
+        padding: isMobile
+          ? "calc(12px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom))"
+          : "12px 12px 16px",
         flexShrink: 0,
         userSelect: "none",
+        overflowY: "auto",
       }}
     >
       {/* Brand Row */}
@@ -69,55 +87,76 @@ export function Sidebar({
         style={{
           display: "flex",
           alignItems: "center",
+          justifyContent: "space-between",
           gap: 10,
-          padding: "4px 8px 16px",
+          padding: "4px 4px 14px",
         }}
       >
-        <img
-          src={`${import.meta.env.BASE_URL}logo.png`}
-          alt="AirShare"
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 8,
-            objectFit: "cover",
-            border: "1px solid var(--as-border)",
-          }}
-        />
-        <span
-          style={{
-            fontSize: 18,
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--as-text-primary)",
-          }}
-        >
-          AirShare
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <img
+            src={`${import.meta.env.BASE_URL}logo.jpg`}
+            alt="AirShare"
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 8,
+              objectFit: "cover",
+              border: "1px solid var(--as-border)",
+              flexShrink: 0,
+            }}
+          />
+          <span
+            style={{
+              fontSize: 18,
+              fontWeight: 500,
+              letterSpacing: "-0.01em",
+              color: "var(--as-text-primary)",
+            }}
+          >
+            AirShare
+          </span>
+        </div>
+
+        {onClose && (
+          <button
+            type="button"
+            aria-label="Close navigation drawer"
+            onClick={onClose}
+            className="icon-btn"
+            style={{ width: 32, height: 32 }}
+          >
+            <X size={18} strokeWidth={1.5} />
+          </button>
+        )}
       </div>
 
-      {/* Large Google Drive-style New Button */}
-      <div ref={menuRef} style={{ position: "relative", marginBottom: 16 }}>
+      {/* Optional Mobile User Summary Card */}
+      {headerExtra}
+
+      {/* New Action Button */}
+      <div ref={menuRef} style={{ position: "relative", marginBottom: 14 }}>
         <button
           type="button"
           onClick={() => setMenuOpen((o) => !o)}
           style={{
             display: "inline-flex",
             alignItems: "center",
+            justifyContent: isMobile ? "center" : "flex-start",
+            width: isMobile ? "100%" : "auto",
             gap: 10,
-            height: 48,
-            padding: "0 20px",
-            borderRadius: 14,
+            height: 44,
+            padding: "0 18px",
+            borderRadius: 12,
             border: "1px solid var(--as-border)",
             background: "var(--as-bg-surface)",
             color: "var(--as-text-primary)",
             boxShadow: "var(--as-shadow-sm)",
             fontSize: 14,
             fontWeight: 500,
-            transition: "background-color 140ms var(--as-ease), box-shadow 140ms var(--as-ease)",
+            transition: "background-color 140ms var(--as-ease), border-color 140ms var(--as-ease)",
           }}
         >
-          <Plus size={20} strokeWidth={1.8} style={{ color: "var(--as-primary)" }} />
+          <Plus size={18} strokeWidth={1.8} style={{ color: "var(--as-primary)" }} />
           <span>New</span>
         </button>
 
@@ -126,9 +165,10 @@ export function Sidebar({
             role="menu"
             style={{
               position: "absolute",
-              top: 54,
+              top: 50,
               left: 0,
-              width: 220,
+              right: isMobile ? 0 : "auto",
+              width: isMobile ? "100%" : 220,
               background: "var(--as-bg-surface)",
               border: "1px solid var(--as-border)",
               borderRadius: "var(--as-radius-md)",
@@ -159,7 +199,7 @@ export function Sidebar({
               }}
             >
               <FolderPlus size={18} strokeWidth={1.5} />
-              <span>New Folder</span>
+              <span>New folder</span>
             </button>
             <div style={{ height: 1, background: "var(--as-border)", margin: "4px 0" }} />
             <button
@@ -184,7 +224,7 @@ export function Sidebar({
               }}
             >
               <Upload size={18} strokeWidth={1.5} />
-              <span>File Upload</span>
+              <span>File upload</span>
             </button>
             <button
               type="button"
@@ -208,7 +248,7 @@ export function Sidebar({
               }}
             >
               <FolderUp size={18} strokeWidth={1.5} />
-              <span>Folder Upload</span>
+              <span>Folder upload</span>
             </button>
           </div>
         )}
@@ -236,8 +276,8 @@ export function Sidebar({
         />
       </div>
 
-      {/* Navigation Links */}
-      <nav style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
+      {/* Primary Navigation Links */}
+      <nav style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -251,7 +291,7 @@ export function Sidebar({
                 gap: 12,
                 height: 36,
                 padding: "0 12px",
-                borderRadius: 18,
+                borderRadius: 10,
                 textDecoration: "none",
                 fontSize: 14,
                 fontWeight: isActive ? 500 : 400,
@@ -267,10 +307,99 @@ export function Sidebar({
         })}
       </nav>
 
+      {/* Install App (PWA) Action — inside 3-line side pane for BOTH desktop and mobile */}
+      <div
+        style={{
+          marginTop: 12,
+          paddingTop: 12,
+          borderTop: "1px solid var(--as-border)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 4,
+        }}
+      >
+        <button
+          type="button"
+          disabled={isInstalled}
+          onClick={() => {
+            onNavigate?.();
+            void installApp();
+          }}
+          className={isInstalled ? "btn-ghost" : canNativeInstall ? "" : "btn-ghost"}
+          aria-label={isInstalled ? "App Installed" : "Install App"}
+          title={
+            isInstalled
+              ? "AirShare is already installed on this device"
+              : "Install AirShare as an app on this device"
+          }
+          style={{
+            width: "100%",
+            height: 36,
+            padding: "0 12px",
+            borderRadius: 10,
+            border:
+              !isInstalled && canNativeInstall
+                ? "1px solid var(--as-border)"
+                : "1px solid transparent",
+            background:
+              !isInstalled && canNativeInstall ? "var(--as-primary-soft)" : "transparent",
+            color: isInstalled
+              ? "var(--as-text-muted)"
+              : canNativeInstall
+                ? "var(--as-primary-soft-ink)"
+                : "var(--as-text-primary)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            fontSize: 14,
+            fontWeight: !isInstalled && canNativeInstall ? 500 : 400,
+            cursor: isInstalled ? "default" : "pointer",
+            transition: "background-color 140ms var(--as-ease), color 140ms var(--as-ease)",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
+            {isInstalled ? (
+              <CheckCircle2
+                size={18}
+                strokeWidth={1.5}
+                style={{ color: "var(--as-success)", flexShrink: 0 }}
+              />
+            ) : (
+              <Download
+                size={18}
+                strokeWidth={1.5}
+                style={{
+                  color: canNativeInstall ? "var(--as-primary)" : "var(--as-text-secondary)",
+                  flexShrink: 0,
+                }}
+              />
+            )}
+            <span>{isInstalled ? "App Installed" : "Install App"}</span>
+          </span>
+          {!isInstalled && canNativeInstall && (
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 500,
+                color: "var(--as-primary-soft-ink)",
+              }}
+            >
+              Ready
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Optional Mobile Drawer Sections (Google Drive, Theme, Layout, Admin Panel, Logout) */}
+      {extraSections}
+
+      <div style={{ flex: 1, minHeight: 12 }} />
+
       {/* Storage Used Indicator */}
       <div
         style={{
-          padding: "12px 10px",
+          padding: "12px 10px 4px",
           borderTop: "1px solid var(--as-border)",
           fontSize: 12,
           color: "var(--as-text-secondary)",

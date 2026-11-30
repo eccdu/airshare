@@ -106,12 +106,8 @@ export function TransferTray() {
   return (
     <section
       aria-label="Transfer progress and speed tray"
+      className="as-transfer-tray"
       style={{
-        position: "fixed",
-        right: 20,
-        bottom: 20,
-        width: 372,
-        maxWidth: "calc(100vw - 32px)",
         background: "var(--as-bg-surface)",
         border: "1px solid var(--as-border-strong)",
         borderRadius: "var(--as-radius-lg)",

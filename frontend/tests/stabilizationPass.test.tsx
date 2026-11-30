@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError } from "../src/api/client";
@@ -252,18 +252,22 @@ describe("Stabilization pass frontend guarantees", () => {
     } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
 
     render(
-      <MemoryRouter>
-        <MobileDrawer
-          open={true}
-          onClose={onClose}
-          onNewFolder={vi.fn()}
-          onUploadFiles={vi.fn()}
-          onUploadFolder={vi.fn()}
-          storageUsedBytes={1024}
-          viewMode="grid"
-          onViewModeChange={onViewModeChange}
-        />
-      </MemoryRouter>
+      <ThemeProvider>
+        <ToastProvider>
+          <MemoryRouter>
+            <MobileDrawer
+              open={true}
+              onClose={onClose}
+              onNewFolder={vi.fn()}
+              onUploadFiles={vi.fn()}
+              onUploadFolder={vi.fn()}
+              storageUsedBytes={1024}
+              viewMode="grid"
+              onViewModeChange={onViewModeChange}
+            />
+          </MemoryRouter>
+        </ToastProvider>
+      </ThemeProvider>
     );
 
     const listBtn = screen.getByRole("button", { name: "List view" });
@@ -1054,5 +1058,151 @@ describe("Stabilization pass frontend guarantees", () => {
       if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, "offsetWidth", origOffsetWidth);
       HTMLElement.prototype.getBoundingClientRect = origRect;
     }
+  });
+
+  it("organizes mobile top buttons with Profile popover, moves Admin Panel and Logout into MobileDrawer, and triggers PWA Install App from both desktop and mobile side panes", async () => {
+    const { Sidebar } = await import("../src/components/layout/Sidebar");
+    const { TopBar } = await import("../src/components/layout/TopBar");
+    const { PwaProvider } = await import("../src/context/PwaContext");
+    const AuthCtxMod = await import("../src/context/AuthContext");
+
+    const logoutMock = vi.fn().mockResolvedValue(undefined);
+    const openAdminMock = vi.fn();
+    const closeDrawerMock = vi.fn();
+    const toggleDesktopSidebarMock = vi.fn();
+
+    vi.spyOn(AuthCtxMod, "useAuth").mockReturnValue({
+      api: {},
+      user: {
+        email: "inboxashikulislam@gmail.com",
+        name: "Ashikul Islam",
+        avatarUrl: "",
+        role: "super_admin",
+      },
+      logout: logoutMock,
+    } as unknown as ReturnType<typeof AuthCtxMod.useAuth>);
+
+    // 1. TopBar keeps Admin Panel / Sign out / Google Drive desktop-only so mobile top bar stays organized around Menu + Brand + Sort/Sync/Details + Profile
+    const topBarView = render(
+      <ThemeProvider>
+        <ToastProvider>
+          <PwaProvider>
+            <TopBar
+              searchQuery=""
+              onSearchChange={vi.fn()}
+              filtersOpen={false}
+              onToggleFilters={vi.fn()}
+              viewMode="grid"
+              onViewModeChange={vi.fn()}
+              sortField="name"
+              sortOrder="asc"
+              onSortChange={vi.fn()}
+              detailsOpen={false}
+              onToggleDetails={vi.fn()}
+              onRefreshSync={vi.fn()}
+              onOpenMobileNav={vi.fn()}
+              desktopSidebarOpen={true}
+              onToggleDesktopSidebar={toggleDesktopSidebarMock}
+              onOpenAdminPanel={openAdminMock}
+            />
+          </PwaProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    expect(screen.getByRole("button", { name: "Admin Panel" }).className).toContain(
+      "desktop-only-control"
+    );
+    expect(screen.getByRole("button", { name: "Sign out" }).className).toContain(
+      "desktop-only-control"
+    );
+    expect(screen.getByRole("link", { name: "Google Drive" }).className).toContain(
+      "desktop-only-control"
+    );
+
+    // Desktop 3-line toggle works
+    fireEvent.click(screen.getByRole("button", { name: "Collapse side pane" }));
+    expect(toggleDesktopSidebarMock).toHaveBeenCalledTimes(1);
+
+    // Profile icon opens account popover
+    fireEvent.click(screen.getByRole("button", { name: "Account profile" }));
+    expect(await screen.findByText("inboxashikulislam@gmail.com")).toBeInTheDocument();
+    expect(screen.getByText("Super Admin")).toBeInTheDocument();
+    topBarView.unmount();
+
+    // 2. Mobile 3-line side pane contains Admin Panel, Log out, Google Drive, and Install App
+    const mobileView = render(
+      <ThemeProvider>
+        <ToastProvider>
+          <PwaProvider>
+            <MemoryRouter>
+              <MobileDrawer
+                open={true}
+                onClose={closeDrawerMock}
+                onNewFolder={vi.fn()}
+                onUploadFiles={vi.fn()}
+                onUploadFolder={vi.fn()}
+                storageUsedBytes={2048}
+                viewMode="grid"
+                onViewModeChange={vi.fn()}
+                onOpenAdminPanel={openAdminMock}
+              />
+            </MemoryRouter>
+          </PwaProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    expect(screen.getByRole("button", { name: "Install App" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Google Drive" })).toHaveAttribute(
+      "href",
+      "https://drive.google.com/drive/u/2/folders/1cTgIVBWMxXsTSf2O_YndeaiL2LKu_E8v"
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Admin Panel" }));
+    expect(openAdminMock).toHaveBeenCalledTimes(1);
+    expect(closeDrawerMock).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+    expect(logoutMock).toHaveBeenCalledTimes(1);
+    mobileView.unmount();
+
+    // 3. Desktop 3-line side pane (Sidebar) triggers native beforeinstallprompt and updates to App Installed
+    const promptSpy = vi.fn().mockResolvedValue(undefined);
+    const desktopView = render(
+      <ThemeProvider>
+        <ToastProvider>
+          <PwaProvider>
+            <MemoryRouter>
+              <Sidebar
+                onNewFolder={vi.fn()}
+                onUploadFiles={vi.fn()}
+                onUploadFolder={vi.fn()}
+                storageUsedBytes={4096}
+              />
+            </MemoryRouter>
+          </PwaProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const installEvent = new Event("beforeinstallprompt", { cancelable: true }) as Event & {
+      prompt: () => Promise<void>;
+      userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+      platforms: string[];
+    };
+    installEvent.prompt = promptSpy;
+    installEvent.userChoice = Promise.resolve({ outcome: "accepted", platform: "web" });
+    installEvent.platforms = ["web"];
+    act(() => {
+      window.dispatchEvent(installEvent);
+    });
+
+    const installBtn = await screen.findByRole("button", { name: "Install App" });
+    fireEvent.click(installBtn);
+
+    await waitFor(() => expect(promptSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: "App Installed" })).toBeDisabled();
+    desktopView.unmount();
   });
 });
