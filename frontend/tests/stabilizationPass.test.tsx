@@ -720,15 +720,90 @@ describe("Stabilization pass frontend guarantees", () => {
       expect(driveLink).toHaveAttribute("target", "_blank");
       expect(screen.getByRole("button", { name: "Admin Panel" })).toBeInTheDocument();
 
-      // Trigger tracked download -> TransferTray displays both Upload & Download speed meters
+      // Trigger tracked download -> TransferTray displays both Upload & Download speed meters + ETA countdowns
       fireEvent.click(screen.getByRole("button", { name: "Start Download" }));
       expect(await screen.findByTestId("upload-speed-meter")).toBeInTheDocument();
       expect(await screen.findByTestId("download-speed-meter")).toBeInTheDocument();
+      expect(await screen.findByTestId("upload-eta-countdown")).toBeInTheDocument();
+      expect(await screen.findByTestId("download-eta-countdown")).toBeInTheDocument();
       expect(await screen.findByText("Syllabus.pdf")).toBeInTheDocument();
     } finally {
       fetchSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  it("calculates cumulative batch ETA across 145 upload files and 145 download files accurately", async () => {
+    const { computeCumulativeEtaSeconds } = await import("../src/context/TransferContext");
+    const { formatCountdown } = await import("../src/utils/format");
+
+    const now = Date.now();
+    // 145 upload files: #1 is 10 MB with 5 MB uploaded (running at 5 MB/s), #2..#145 are 1 MB each queued (144 MB)
+    // Total remaining bytes = 5 MB + 144 MB = 149 MB at 5 MB/s = 29.8s + 144 * 0.25s overhead = 65.8s
+    const MB = 1024 * 1024;
+    const uploadTasks = Array.from({ length: 145 }, (_, idx) => ({
+      id: `up-${idx}`,
+      direction: "upload" as const,
+      fileName: `file-${idx + 1}.pdf`,
+      relativePath: `file-${idx + 1}.pdf`,
+      targetParentId: "root",
+      uploadedBytes: idx === 0 ? 5 * MB : 0,
+      totalBytes: idx === 0 ? 10 * MB : 1 * MB,
+      speedBytesPerSec: idx === 0 ? 5 * MB : 0,
+      etaSeconds: idx === 0 ? 1 : null,
+      lastProgressAt: now,
+      status: idx === 0 ? ("uploading" as const) : ("queued" as const),
+    }));
+
+    const upRes = computeCumulativeEtaSeconds({
+      tasks: uploadTasks,
+      direction: "upload",
+      batchSpeedBytesPerSec: 5 * MB,
+      perFileOverheadSec: 0.25,
+    });
+    expect(upRes.activeCount).toBe(145);
+    expect(upRes.remainingBytes).toBe(149 * MB);
+    expect(upRes.etaSeconds).toBeCloseTo(149 / 5 + 144 * 0.25, 2);
+    expect(formatCountdown(upRes.etaSeconds)).toBe("01:06");
+
+    // Between files (live speed momentarily 0 while next session initializes), persistent batchSpeed prevents ETA flicker
+    const transitionTasks = uploadTasks.map((t) => ({ ...t, speedBytesPerSec: 0 }));
+    const transitionRes = computeCumulativeEtaSeconds({
+      tasks: transitionTasks,
+      direction: "upload",
+      batchSpeedBytesPerSec: 5 * MB,
+      perFileOverheadSec: 0.25,
+    });
+    expect(transitionRes.etaSeconds).toBeCloseTo(149 / 5 + 144 * 0.25, 2);
+
+    // Same cumulative calculation for 145 queued/active downloads
+    const downloadTasks = Array.from({ length: 145 }, (_, idx) => ({
+      id: `dl-${idx}`,
+      direction: "download" as const,
+      fileName: `doc-${idx + 1}.pdf`,
+      driveId: `d-${idx}`,
+      relativePath: `doc-${idx + 1}.pdf`,
+      targetParentId: "",
+      uploadedBytes: idx === 0 ? 2 * MB : 0,
+      totalBytes: 4 * MB,
+      speedBytesPerSec: idx === 0 ? 10 * MB : 0,
+      etaSeconds: idx === 0 ? 0.2 : null,
+      lastProgressAt: now,
+      status: idx === 0 ? ("downloading" as const) : ("queued" as const),
+    }));
+
+    const dlRes = computeCumulativeEtaSeconds({
+      tasks: downloadTasks,
+      direction: "download",
+      batchSpeedBytesPerSec: 10 * MB,
+      perFileOverheadSec: 0.2,
+    });
+    expect(dlRes.activeCount).toBe(145);
+    expect(dlRes.remainingBytes).toBe((145 * 4 - 2) * MB);
+    expect(dlRes.etaSeconds).toBeCloseTo(578 / 10 + 144 * 0.2, 2);
+    expect(formatCountdown(dlRes.etaSeconds)).toBe("01:27");
+    expect(formatCountdown(3912)).toBe("1:05:12");
+    expect(formatCountdown(null)).toBe("--:--");
   });
 });

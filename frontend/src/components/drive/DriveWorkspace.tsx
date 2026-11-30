@@ -70,7 +70,7 @@ export function DriveWorkspace({
   const { api, user } = useAuth();
   const { pushToast } = useToast();
   const { clipboard, setClipboard } = useClipboard();
-  const { enqueueUploads, startDownload } = useTransfer();
+  const { enqueueUploads, enqueueDownloads, startDownload } = useTransfer();
 
   const [items, setItems] = useState<DriveItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -364,6 +364,26 @@ export function DriveWorkspace({
       });
     },
     [startDownload]
+  );
+
+  const handleDownloadSelection = useCallback(
+    async (fallbackItem?: DriveItem) => {
+      const files = selectedItems.filter((i) => !i.isFolder);
+      if (files.length > 0) {
+        await enqueueDownloads(
+          files.map((f) => ({
+            driveId: f.driveId,
+            name: f.name,
+            sizeBytes: f.sizeBytes,
+          }))
+        );
+        return;
+      }
+      if (fallbackItem && !fallbackItem.isFolder) {
+        await handleDownload(fallbackItem);
+      }
+    },
+    [enqueueDownloads, handleDownload, selectedItems]
   );
 
   const handleSoftDeleteSelection = useCallback(async () => {
@@ -733,13 +753,17 @@ export function DriveWorkspace({
               </>
             ) : (
               <>
-                {selectedItems.length === 1 && !selectedItems[0]!.isFolder && (
+                {selectedItems.some((i) => !i.isFolder) && (
                   <button
                     type="button"
                     className="icon-btn"
                     style={{ width: 28, height: 28 }}
-                    title="Download"
-                    onClick={() => void handleDownload(selectedItems[0]!)}
+                    title={
+                      selectedItems.filter((i) => !i.isFolder).length > 1
+                        ? `Download ${selectedItems.filter((i) => !i.isFolder).length} files`
+                        : "Download"
+                    }
+                    onClick={() => void handleDownloadSelection()}
                   >
                     <Download size={15} />
                   </button>
@@ -1003,7 +1027,7 @@ export function DriveWorkspace({
         onClose={() => setContextMenu(null)}
         onOpen={handleOpenItem}
         onPreview={onOpenPreview}
-        onDownload={(item) => void handleDownload(item)}
+        onDownload={(item) => void handleDownloadSelection(item)}
         onRename={(item) => setRenameTarget(item)}
         onMove={() => setMoveTargets(selectedItems)}
         onCopy={handleCopy}

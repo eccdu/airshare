@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -53,10 +54,84 @@ export interface ConflictPromptState {
   resolve: (choice: { policy: "overwrite" | "keep_both" | "skip"; applyAll: boolean }) => void;
 }
 
+export interface CumulativeEtaSummary {
+  activeCount: number;
+  remainingBytes: number;
+  effectiveSpeedBytesPerSec: number;
+  etaSeconds: number | null;
+}
+
+export function computeCumulativeEtaSeconds(params: {
+  tasks: UploadTask[];
+  direction: TransferDirection;
+  batchSpeedBytesPerSec: number;
+  perFileOverheadSec: number;
+}): CumulativeEtaSummary {
+  const active = params.tasks.filter(
+    (t) =>
+      t.direction === params.direction &&
+      (t.status === "queued" || t.status === "uploading" || t.status === "downloading")
+  );
+  if (active.length === 0) {
+    return {
+      activeCount: 0,
+      remainingBytes: 0,
+      effectiveSpeedBytesPerSec: 0,
+      etaSeconds: null,
+    };
+  }
+
+  let remainingBytes = 0;
+  let liveSpeed = 0;
+  let queuedCount = 0;
+
+  for (const t of active) {
+    remainingBytes += Math.max(0, t.totalBytes - t.uploadedBytes);
+    if (t.status === "queued") {
+      queuedCount++;
+    } else if (t.speedBytesPerSec > 0) {
+      liveSpeed += t.speedBytesPerSec;
+    }
+  }
+
+  // Blend instantaneous speed with persistent batch throughput so the cumulative ETA
+  // never flickers to blank between consecutive files in a multi-file batch.
+  const batchSpeed = params.batchSpeedBytesPerSec;
+  const effectiveSpeedBytesPerSec =
+    liveSpeed > 0
+      ? batchSpeed > 0
+        ? liveSpeed * 0.6 + batchSpeed * 0.4
+        : liveSpeed
+      : batchSpeed;
+
+  if (effectiveSpeedBytesPerSec <= 32) {
+    return {
+      activeCount: active.length,
+      remainingBytes,
+      effectiveSpeedBytesPerSec: liveSpeed,
+      etaSeconds: null,
+    };
+  }
+
+  const transferSec = remainingBytes / effectiveSpeedBytesPerSec;
+  const overheadSec = queuedCount * Math.max(0, params.perFileOverheadSec);
+  return {
+    activeCount: active.length,
+    remainingBytes,
+    effectiveSpeedBytesPerSec,
+    etaSeconds: transferSec + overheadSec,
+  };
+}
+
 interface TransferContextValue {
   tasks: UploadTask[];
   conflictPrompt: ConflictPromptState | null;
+  uploadEtaSeconds: number | null;
+  downloadEtaSeconds: number | null;
+  uploadRemainingBytes: number;
+  downloadRemainingBytes: number;
   enqueueUploads: (entries: DroppedFileEntry[], rootTargetParentId: string, onAllDone?: () => void) => void;
+  enqueueDownloads: (items: DownloadRequest[]) => Promise<void>;
   startDownload: (item: DownloadRequest) => Promise<void>;
   pauseTask: (id: string) => void;
   resumeTask: (id: string) => void;
@@ -75,6 +150,8 @@ class SkipUploadError extends Error {
 }
 
 const MAX_IN_MEMORY_DOWNLOAD_BYTES = 700 * 1024 * 1024; // 700 MiB safe in-browser Blob ceiling
+const DEFAULT_UPLOAD_OVERHEAD_SEC = 0.35;
+const DEFAULT_DOWNLOAD_OVERHEAD_SEC = 0.2;
 
 function createSpeedTracker(initialBytes = 0) {
   let startedAt = Date.now();
@@ -148,13 +225,43 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
   const [tasks, setTasks] = useState<UploadTask[]>([]);
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPromptState | null>(null);
 
+  // Persistent batch-level throughput & per-file overhead so cumulative ETA stays rock-steady
+  // across all files in a multi-file upload/download batch (e.g., 145 dragged files).
+  const [uploadBatchSpeed, setUploadBatchSpeed] = useState(0);
+  const [downloadBatchSpeed, setDownloadBatchSpeed] = useState(0);
+  const [uploadOverheadSec, setUploadOverheadSec] = useState(DEFAULT_UPLOAD_OVERHEAD_SEC);
+  const [downloadOverheadSec, setDownloadOverheadSec] = useState(DEFAULT_DOWNLOAD_OVERHEAD_SEC);
+
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
+  const cancelledIdsRef = useRef<Set<string>>(new Set());
   const folderCacheRef = useRef<Map<string, string>>(new Map());
   const policyOverrideRef = useRef<"overwrite" | "keep_both" | "skip" | null>(null);
 
   const updateTask = useCallback((id: string, patch: Partial<UploadTask>) => {
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   }, []);
+
+  const hasActiveUpload = tasks.some(
+    (t) => t.direction === "upload" && (t.status === "queued" || t.status === "uploading")
+  );
+  const hasActiveDownload = tasks.some(
+    (t) => t.direction === "download" && (t.status === "queued" || t.status === "downloading")
+  );
+
+  // Reset persistent batch estimators cleanly once a direction's queue empties
+  useEffect(() => {
+    if (!hasActiveUpload) {
+      setUploadBatchSpeed(0);
+      setUploadOverheadSec(DEFAULT_UPLOAD_OVERHEAD_SEC);
+    }
+  }, [hasActiveUpload]);
+
+  useEffect(() => {
+    if (!hasActiveDownload) {
+      setDownloadBatchSpeed(0);
+      setDownloadOverheadSec(DEFAULT_DOWNLOAD_OVERHEAD_SEC);
+    }
+  }, [hasActiveDownload]);
 
   // Decay stale speed readings cleanly to 0 B/s if an active transfer stalls
   const hasActiveTransfer = tasks.some(
@@ -233,12 +340,14 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
   const runSingleTask = useCallback(
     async (task: UploadTask): Promise<boolean> => {
-      if (!task.file) return false;
+      if (!task.file || cancelledIdsRef.current.has(task.id)) return false;
       const uploadFile = task.file;
       const controller = new AbortController();
       controllersRef.current.set(task.id, controller);
+      const taskWallStart = Date.now();
       const tracker = createSpeedTracker(task.uploadedBytes);
       let hasInitializedBaseline = false;
+      let transferStartedAt = 0;
 
       updateTask(task.id, {
         status: "uploading",
@@ -256,6 +365,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
           onProgress: (uploadedBytes, totalBytes) => {
             if (!hasInitializedBaseline) {
               hasInitializedBaseline = true;
+              transferStartedAt = Date.now();
               tracker.reset(uploadedBytes);
               updateTask(task.id, {
                 uploadedBytes,
@@ -266,6 +376,13 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
             }
             const sample = tracker.sample(uploadedBytes, totalBytes);
             if (sample.shouldEmit || uploadedBytes >= totalBytes) {
+              if (sample.speedBytesPerSec > 0) {
+                setUploadBatchSpeed((prev) =>
+                  prev === 0
+                    ? sample.speedBytesPerSec
+                    : prev * 0.72 + sample.speedBytesPerSec * 0.28
+                );
+              }
               updateTask(task.id, {
                 uploadedBytes,
                 totalBytes,
@@ -317,13 +434,27 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
           },
         });
 
+        const transferDoneAt = Date.now();
         await api.completeUpload({
           driveId,
           parentId: task.targetParentId,
           mode,
         });
+        const taskWallEnd = Date.now();
 
         const avgSpeed = tracker.average(task.totalBytes);
+        if (avgSpeed > 0) {
+          setUploadBatchSpeed((prev) =>
+            prev === 0 ? avgSpeed : prev * 0.65 + avgSpeed * 0.35
+          );
+        }
+
+        // Measure real session+complete API overhead to calibrate tiny-file multi-upload ETAs
+        const setupMs = transferStartedAt > 0 ? Math.max(0, transferStartedAt - taskWallStart) : 0;
+        const completeMs = Math.max(0, taskWallEnd - transferDoneAt);
+        const observedOverheadSec = Math.min(2.5, Math.max(0.15, (setupMs + completeMs) / 1000));
+        setUploadOverheadSec((prev) => prev * 0.7 + observedOverheadSec * 0.3);
+
         updateTask(task.id, {
           status: "completed",
           uploadedBytes: task.totalBytes,
@@ -339,11 +470,13 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
         if ((err as Error).name === "AbortError") {
-          updateTask(task.id, {
-            status: "paused",
-            speedBytesPerSec: 0,
-            etaSeconds: null,
-          });
+          if (!cancelledIdsRef.current.has(task.id)) {
+            updateTask(task.id, {
+              status: "paused",
+              speedBytesPerSec: 0,
+              etaSeconds: null,
+            });
+          }
           return false;
         }
         const message = err instanceof Error ? err.message : "Upload failed";
@@ -364,9 +497,10 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
   const runSingleDownload = useCallback(
     async (task: UploadTask): Promise<boolean> => {
-      if (!task.driveId) return false;
+      if (!task.driveId || cancelledIdsRef.current.has(task.id)) return false;
       const controller = new AbortController();
       controllersRef.current.set(task.id, controller);
+      const taskWallStart = Date.now();
       const tracker = createSpeedTracker(0);
 
       updateTask(task.id, {
@@ -406,6 +540,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
           throw new Error(`Download failed (${res.status})`);
         }
 
+        const streamStartedAt = Date.now();
         const headerLen = Number(res.headers.get("Content-Length") || "0");
         const totalBytes = headerLen > 0 ? headerLen : task.totalBytes;
         const contentType = res.headers.get("Content-Type") || "application/octet-stream";
@@ -430,6 +565,13 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
               receivedBytes += value.byteLength;
               const sample = tracker.sample(receivedBytes, totalBytes || receivedBytes);
               if (sample.shouldEmit) {
+                if (sample.speedBytesPerSec > 0) {
+                  setDownloadBatchSpeed((prev) =>
+                    prev === 0
+                      ? sample.speedBytesPerSec
+                      : prev * 0.72 + sample.speedBytesPerSec * 0.28
+                  );
+                }
                 updateTask(task.id, {
                   uploadedBytes: receivedBytes,
                   totalBytes: totalBytes || receivedBytes,
@@ -453,6 +595,14 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
         const finalBytes = Math.max(receivedBytes, totalBytes);
         const avgSpeed = tracker.average(finalBytes);
+        if (avgSpeed > 0) {
+          setDownloadBatchSpeed((prev) =>
+            prev === 0 ? avgSpeed : prev * 0.65 + avgSpeed * 0.35
+          );
+        }
+        const setupSec = Math.min(2.0, Math.max(0.1, (streamStartedAt - taskWallStart) / 1000));
+        setDownloadOverheadSec((prev) => prev * 0.7 + setupSec * 0.3);
+
         updateTask(task.id, {
           status: "completed",
           uploadedBytes: finalBytes,
@@ -524,6 +674,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
       let anySucceeded = false;
       for (const task of prepared) {
+        if (cancelledIdsRef.current.has(task.id)) continue;
         const ok = await runSingleTask(task);
         if (ok) anySucceeded = true;
       }
@@ -532,10 +683,11 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
     [ensureFolderHierarchy, runSingleTask]
   );
 
-  const startDownload = useCallback(
-    async (item: DownloadRequest) => {
+  const enqueueDownloads = useCallback(
+    async (items: DownloadRequest[]) => {
+      if (items.length === 0) return;
       const now = Date.now();
-      const task: UploadTask = {
+      const prepared: UploadTask[] = items.map((item) => ({
         id: `dl-${now}-${Math.random().toString(36).slice(2, 8)}`,
         direction: "download",
         fileName: item.name,
@@ -548,12 +700,29 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
         speedBytesPerSec: 0,
         etaSeconds: null,
         lastProgressAt: now,
-        status: "downloading",
-      };
-      setTasks((prev) => [...prev, task]);
-      await runSingleDownload(task);
+        status: "queued",
+      }));
+
+      setTasks((prev) => [...prev, ...prepared]);
+
+      for (let i = 0; i < prepared.length; i++) {
+        const task = prepared[i]!;
+        if (cancelledIdsRef.current.has(task.id)) continue;
+        await runSingleDownload(task);
+        // Slight spacing between consecutive file saves prevents browser multi-download throttling
+        if (i < prepared.length - 1) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
     },
     [runSingleDownload]
+  );
+
+  const startDownload = useCallback(
+    async (item: DownloadRequest) => {
+      await enqueueDownloads([item]);
+    },
+    [enqueueDownloads]
   );
 
   const pauseTask = useCallback((id: string) => {
@@ -562,6 +731,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
 
   const resumeTask = useCallback(
     (id: string) => {
+      cancelledIdsRef.current.delete(id);
       const found = tasks.find((t) => t.id === id);
       if (!found) return;
       if (found.direction === "download") {
@@ -576,6 +746,7 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
   const retryTask = resumeTask;
 
   const cancelTask = useCallback((id: string) => {
+    cancelledIdsRef.current.add(id);
     controllersRef.current.get(id)?.abort();
     setTasks((prev) => {
       const target = prev.find((t) => t.id === id);
@@ -591,12 +762,39 @@ export function TransferProvider({ children }: { children: React.ReactNode }) {
     setTasks((prev) => prev.filter((t) => t.status !== "completed"));
   }, []);
 
+  const uploadSummary = useMemo(
+    () =>
+      computeCumulativeEtaSeconds({
+        tasks,
+        direction: "upload",
+        batchSpeedBytesPerSec: uploadBatchSpeed,
+        perFileOverheadSec: uploadOverheadSec,
+      }),
+    [tasks, uploadBatchSpeed, uploadOverheadSec]
+  );
+
+  const downloadSummary = useMemo(
+    () =>
+      computeCumulativeEtaSeconds({
+        tasks,
+        direction: "download",
+        batchSpeedBytesPerSec: downloadBatchSpeed,
+        perFileOverheadSec: downloadOverheadSec,
+      }),
+    [tasks, downloadBatchSpeed, downloadOverheadSec]
+  );
+
   return (
     <TransferContext.Provider
       value={{
         tasks,
         conflictPrompt,
+        uploadEtaSeconds: uploadSummary.etaSeconds,
+        downloadEtaSeconds: downloadSummary.etaSeconds,
+        uploadRemainingBytes: uploadSummary.remainingBytes,
+        downloadRemainingBytes: downloadSummary.remainingBytes,
         enqueueUploads,
+        enqueueDownloads,
         startDownload,
         pauseTask,
         resumeTask,

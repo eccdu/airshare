@@ -184,7 +184,11 @@ export function ContextMenu({
             ) : (
               <>
                 <Row label="Preview" shortcut="Enter" icon={Eye} onClick={() => onPreview(item)} />
-                <Row label="Download" icon={Download} onClick={() => onDownload(item)} />
+                <Row
+                  label={menu.selectedCount > 1 ? `Download (${menu.selectedCount})` : "Download"}
+                  icon={Download}
+                  onClick={() => onDownload(item)}
+                />
               </>
             )}
             <Divider />
